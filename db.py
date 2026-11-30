@@ -936,6 +936,57 @@ CREATE TABLE IF NOT EXISTS authority_messages (
   updated_at TEXT NOT NULL,
   UNIQUE(tenant_id, reference)
 );
+CREATE TABLE IF NOT EXISTS group_bookings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  group_no TEXT NOT NULL,
+  group_name TEXT NOT NULL,
+  contact_name TEXT,
+  contact_email TEXT,
+  contact_phone TEXT,
+  origin TEXT,
+  destination TEXT,
+  flight_date TEXT,
+  flight_id INTEGER,
+  pax_count INTEGER DEFAULT 0,
+  quote_amount REAL DEFAULT 0,
+  deposit_amount REAL DEFAULT 0,
+  deadline TEXT,
+  currency TEXT DEFAULT 'USD',
+  status TEXT DEFAULT 'requested',
+  notes TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, group_no)
+);
+CREATE TABLE IF NOT EXISTS group_passengers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  full_name TEXT NOT NULL,
+  passenger_type TEXT DEFAULT 'ADT',
+  doc_no TEXT,
+  dob TEXT,
+  nationality TEXT,
+  booking_id INTEGER,
+  status TEXT DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+);
+CREATE TABLE IF NOT EXISTS group_payments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  method TEXT DEFAULT 'cash',
+  reference TEXT,
+  paid_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+);
 CREATE TABLE IF NOT EXISTS tenant_branding (
   tenant_id INTEGER PRIMARY KEY,
   company_name TEXT,
@@ -1531,6 +1582,7 @@ CREATE TABLE IF NOT EXISTS pss_bookings (
   ticket_status TEXT DEFAULT 'unissued',
   payment_status TEXT DEFAULT 'pending',
   booking_status TEXT DEFAULT 'confirmed',
+  group_id INTEGER,
   hold_expires_at TEXT,
   seat_no TEXT,
   charter_id INTEGER,
@@ -2665,6 +2717,57 @@ def ensure_accounting(conn):
       updated_at TEXT NOT NULL,
       UNIQUE(tenant_id, reference)
     );
+    CREATE TABLE IF NOT EXISTS group_bookings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL,
+      group_no TEXT NOT NULL,
+      group_name TEXT NOT NULL,
+      contact_name TEXT,
+      contact_email TEXT,
+      contact_phone TEXT,
+      origin TEXT,
+      destination TEXT,
+      flight_date TEXT,
+      flight_id INTEGER,
+      pax_count INTEGER DEFAULT 0,
+      quote_amount REAL DEFAULT 0,
+      deposit_amount REAL DEFAULT 0,
+      deadline TEXT,
+      currency TEXT DEFAULT 'USD',
+      status TEXT DEFAULT 'requested',
+      notes TEXT,
+      created_by INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(tenant_id, group_no)
+    );
+    CREATE TABLE IF NOT EXISTS group_passengers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL,
+      group_id INTEGER NOT NULL,
+      full_name TEXT NOT NULL,
+      passenger_type TEXT DEFAULT 'ADT',
+      doc_no TEXT,
+      dob TEXT,
+      nationality TEXT,
+      booking_id INTEGER,
+      status TEXT DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+    );
+    CREATE TABLE IF NOT EXISTS group_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id INTEGER NOT NULL,
+      group_id INTEGER NOT NULL,
+      amount REAL NOT NULL,
+      method TEXT DEFAULT 'cash',
+      reference TEXT,
+      paid_at TEXT,
+      created_by INTEGER,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+    );
     CREATE TABLE IF NOT EXISTS tenant_branding (
       tenant_id INTEGER PRIMARY KEY,
       company_name TEXT,
@@ -2847,7 +2950,7 @@ def ensure_pss(conn):
         ('pss_bookings', [('agency_id', 'INTEGER'), ('booking_source', "TEXT DEFAULT 'counter'"),
                           ('trace_id', 'TEXT'), ('offer_id', 'INTEGER'), ('itinerary_id', 'TEXT'),
                           ('trip_type', "TEXT DEFAULT 'oneway'"), ('segment_index', 'INTEGER DEFAULT 0'),
-                          ('doc_no', 'TEXT'), ('trip_pnr', 'TEXT'), ('portal_customer_id', 'INTEGER'),
+                           ('doc_no', 'TEXT'), ('trip_pnr', 'TEXT'), ('portal_customer_id', 'INTEGER'), ('group_id', 'INTEGER'),
                           ('fare_basis', "TEXT DEFAULT 'Y'"), ('commission', 'REAL DEFAULT 0'),
                           ('service_fee', 'REAL DEFAULT 0'), ('issue_date', 'TEXT'), ('issued_by', 'TEXT'),
                            ('baggage_allowance_kg', 'REAL DEFAULT 23'), ('hold_expires_at', 'TEXT'),

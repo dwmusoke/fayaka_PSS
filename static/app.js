@@ -226,6 +226,79 @@ async function manageDocument(id, onDone, focus){
   $$('[data-share-revoke]').forEach(b=>b.onclick=async()=>{ if(!confirm('Revoke this share link?')) return; try{ await api('/api/shares/'+b.getAttribute('data-share-revoke'),{method:'DELETE'}); toast('Share revoked'); manageDocument(id,onDone,'shares'); }catch(err){ toast(err.message,'error'); } });
   if(focus==='shares'){ const s=document.getElementById('doc-shares'); if(s) s.scrollIntoView({behavior:'smooth',block:'center'}); }
 }
+async function render_group_bookings(el){
+  const meta = viewMeta['group-bookings'] || ['Group Bookings','','Customer & Sales'];
+  let flights = [];
+  const doRender = async ()=>{
+    let d = {};
+    try{
+      d = await api('/api/groups');
+      flights = ((await api('/api/pss/flights?limit=200').catch(()=>({}))).flights)||[];
+    }catch(err){
+      el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]), '')}<div class="panel"><div class="panel-body error">${esc(err.message||String(err))}</div></div>`;
+      return;
+    }
+    const rows = Array.isArray(d.groups)?d.groups:[];
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Group</th><th>Name</th><th>Route</th><th>Date</th><th>Pax</th><th>Quote</th><th>Paid</th><th>Status</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
+      <td><a class="id-link" href="#" data-grp-manage="${esc(r.id)}">${esc(r.group_no)}</a></td>
+      <td>${esc(r.group_name||'-')}</td>
+      <td>${esc(r.origin||'-')} → ${esc(r.destination||'-')}</td>
+      <td>${esc((r.flight_date||'').slice(0,10)||'-')}</td>
+      <td>${esc(r.pax_count||0)} / ${esc(r.pax_added||0)}</td>
+      <td>${moneyDoc(r.quote_amount,r.currency)}</td>
+      <td>${moneyDoc(r.paid,r.currency)}</td>
+      <td>${statusBadge(r.status||'requested')}</td>
+      <td><div class="actions-cell"><button class="mini-btn secondary" data-grp-manage="${esc(r.id)}">Manage</button><button class="mini-btn danger" data-grp-delete="${esc(r.id)}">Delete</button></div></td>
+    </tr>`).join('')}</tbody></table></div>` : `<div class="empty">No group requests yet.</div>`;
+    el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]), `<button class="mini-btn primary" id="grp-new">+ New group request</button> <button class="mini-btn secondary" id="grp-refresh">Refresh</button>`)}
+      <div class="panel"><div class="panel-head"><h3>Groups</h3><span class="badge info">${rows.length}</span></div><div class="panel-body">${body}</div></div>`;
+    $('#grp-new',el).onclick = ()=>{
+      const schema = [
+        txt('group_name',true),txt('contact_name'),txt('contact_email'),txt('contact_phone'),
+        txt('origin'),txt('destination'),dat('flight_date'),
+        sel('flight_id',flights.map(f=>String(f.id)),false,''),
+        num('pax_count'),txt('currency',false,'USD'),area('notes')
+      ];
+      showProfessionalCreate('group-bookings', meta, schema, async payload=>{ await api('/api/groups',{method:'POST',body:JSON.stringify(payload)}); doRender(); });
+    };
+    $('#grp-refresh',el).onclick = ()=>doRender();
+    $$('[data-grp-manage]',el).forEach(b=>b.onclick=()=>manageGroup(b.getAttribute('data-grp-manage'), doRender));
+    $$('[data-grp-delete]',el).forEach(b=>b.onclick=async()=>{ if(!confirm('Delete this group and its passengers/payments?')) return; try{ await api('/api/groups/'+b.getAttribute('data-grp-delete'),{method:'DELETE'}); toast('Group deleted'); doRender(); }catch(err){ toast(err.message,'error'); } });
+  };
+  await doRender();
+}
+async function manageGroup(id, onDone){
+  let d;
+  try{ d=await api('/api/groups/'+id); }catch(err){ toast(err.message,'error'); return; }
+  const g=d.group||{}, pax=d.passengers||[], payments=d.payments||[], bookings=d.bookings||[];
+  const paxRows=pax.length?pax.map(p=>`<tr><td>${esc(p.full_name)}</td><td>${esc(p.passenger_type||'ADT')}</td><td>${esc(p.doc_no||'-')}</td><td>${statusBadge(p.status||'pending')}</td><td>${p.booking_id?`<a class="id-link" href="#" data-goto-booking="${esc(p.booking_id)}">#${esc(p.booking_id)}</a>`:'-'}</td><td><button class="mini-btn danger" data-pax-del="${esc(p.id)}">Remove</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty">No passengers yet</td></tr>';
+  const payRows=payments.length?payments.map(p=>`<tr><td>${moneyDoc(p.amount,g.currency)}</td><td>${esc(p.method||'-')}</td><td>${esc(p.reference||'-')}</td><td>${esc((p.paid_at||'').slice(0,16))}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">No payments yet</td></tr>';
+  showModal(`Group ${esc(g.group_no||id)}`, `<div class="panel"><div class="panel-body">
+    <div class="doc-cols"><div>${kv('Group',g.group_name||'-')}${kv('Contact',g.contact_name||'-')}${kv('Email',g.contact_email||'-')}</div><div>${kv('Route',(g.origin||'-')+' → '+(g.destination||'-'))}${kv('Date',g.flight_date||'-')}${kv('Status',g.status||'requested')}</div></div>
+    <h4 class="doc-section-title">Quote & deposit</h4>
+    <form id="f-grp-quote" class="form-grid form-cols"><div><label>Quote amount</label><input name="quote_amount" type="number" step="any" value="${esc(g.quote_amount||0)}"></div><div><label>Deposit required</label><input name="deposit_amount" type="number" step="any" value="${esc(g.deposit_amount||0)}"></div><div><label>Deadline</label><input name="deadline" type="date" value="${esc((g.deadline||'').slice(0,10))}"></div><div style="display:flex;align-items:flex-end"><button class="mini-btn primary" type="submit">Save quote</button></div></form>
+    <h4 class="doc-section-title">Passengers</h4>
+    <div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Doc</th><th>Status</th><th>Booking</th><th></th></tr></thead><tbody>${paxRows}</tbody></table></div>
+    <form id="f-grp-pax" class="form-grid form-cols" style="margin-top:10px"><div><label>Full name</label><input name="full_name" required></div><div><label>Type</label><select name="passenger_type"><option>ADT</option><option>CHD</option><option>INF</option></select></div><div><label>Doc no</label><input name="doc_no"></div><div style="display:flex;align-items:flex-end"><button class="mini-btn secondary" type="submit">Add passenger</button></div></form>
+    <h4 class="doc-section-title">Payments</h4>
+    <div class="table-wrap"><table><thead><tr><th>Amount</th><th>Method</th><th>Reference</th><th>Paid at</th></tr></thead><tbody>${payRows}</tbody></table></div>
+    <form id="f-grp-pay" class="form-grid form-cols" style="margin-top:10px"><div><label>Amount</label><input name="amount" type="number" step="any" required></div><div><label>Method</label><input name="method" value="cash"></div><div><label>Reference</label><input name="reference"></div><div style="display:flex;align-items:flex-end"><button class="mini-btn secondary" type="submit">Record payment</button></div></form>
+    <div class="form-actions"><button class="mini-btn primary" id="grp-convert" ${pax.length?'':'disabled'}>Convert to tickets</button><button class="mini-btn ghost" data-action="modal-close">Close</button></div>
+    <div id="f-grp-msg" class="small form-error"></div>
+  </div></div>`);
+  const card=$('#modal .modal-card'); if(card) card.classList.add('form-modal-card');
+  const msg=document.getElementById('f-grp-msg');
+  const refresh=()=>manageGroup(id,onDone);
+  const qform=document.getElementById('f-grp-quote');
+  if(qform) qform.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/groups/'+id+'/quote',{method:'POST',body:JSON.stringify(readFormData(qform))}); toast('Quote saved'); refresh(); }catch(err){ if(msg){msg.textContent=err.message;msg.className='small form-error';} } };
+  const pform=document.getElementById('f-grp-pax');
+  if(pform) pform.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/groups/'+id+'/passengers',{method:'POST',body:JSON.stringify(readFormData(pform))}); toast('Passenger added'); refresh(); }catch(err){ if(msg){msg.textContent=err.message;msg.className='small form-error';} } };
+  const payform=document.getElementById('f-grp-pay');
+  if(payform) payform.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/groups/'+id+'/payments',{method:'POST',body:JSON.stringify(readFormData(payform))}); toast('Payment recorded'); refresh(); }catch(err){ if(msg){msg.textContent=err.message;msg.className='small form-error';} } };
+  $$('[data-pax-del]').forEach(b=>b.onclick=async()=>{ try{ await api('/api/groups/'+id+'/passengers/'+b.getAttribute('data-pax-del'),{method:'DELETE'}); toast('Passenger removed'); refresh(); }catch(err){ toast(err.message,'error'); } });
+  const conv=document.getElementById('grp-convert');
+  if(conv) conv.onclick=async()=>{ if(!confirm('Convert all passengers to ticketed PNRs?')) return; try{ const r=await api('/api/groups/'+id+'/convert',{method:'POST',body:'{}'}); hideModal(); toast('Group converted · PNR '+(r.pnr||'')); if(onDone) onDone(); }catch(err){ if(msg){msg.textContent=err.message;msg.className='small form-error';} else toast(err.message,'error'); } };
+}
 async function render_authority_messages(el){
   const meta = viewMeta['authority-messages'] || ['Authority Messages','','Airline PSS'];
   let kind = '', status = '';
@@ -429,6 +502,7 @@ const viewMeta = {
   'pss-eticket-tracker': ['E-ticketing Tracker','Ticket issuance status, stock and trace events per PNR','Airline PSS'],
   'pss-ticket-status': ['Ticket Status','Instant, issued, flown, no-show and other ticket lifecycle states','Airline PSS'],
   'authority-messages': ['Authority Messages','PNL, ADL, SSIM and authority passenger feeds with delivery tracking','Airline PSS'],
+  'group-bookings': ['Group Bookings','Group requests, quotes, deposits, passenger names and ticket conversion','Customer & Sales'],
   'pss-workspace': ['Partner Workspace','Agency, office and station context with live bookings','Airline PSS'],
   'pss-partner-users': ['Partner Logins','Travel-agency and airport desk user accounts','Airline PSS'],
   'partner-reports': ['Partner Reports','Agency login, booking and settlement performance','Airline PSS'],
@@ -1933,8 +2007,8 @@ const ROLE_VIEWS = {
   super_admin: '*',
   airline_admin: '*',
   airline_accountant: ['dashboard','finance','invoicing','credit-notes','payments','revenue','refunds','coupons','vouchers','bank-accounts','bank-transactions','reconciliations','bills','expenses','journals','unused-tickets','fare-optimization','analytics','documents','shares','loyalty','tasks','notifications'],
-  airline_reservations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-checkins','pss-stock','agency-wallet','pss-eticket-tracker','pss-ticket-status','authority-messages','pss-agencies','pss-direct','pss-charters','pss-charter-flights','unused-tickets','fare-optimization','dispatch','crm','travelers','documents','shares','tasks','notifications','analytics','revenue'],
-  airline_operations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-charters','pss-charter-flights','seat-hold','pss-checkins','pss-weather','pss-airport-docs','disruptions','dispatch','pss-ticket-status','authority-messages','pss-trace','documents','shares','tasks','notifications','intelligence','analytics','revenue'],
+  airline_reservations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-checkins','pss-stock','agency-wallet','pss-eticket-tracker','pss-ticket-status','authority-messages','group-bookings','pss-agencies','pss-direct','pss-charters','pss-charter-flights','unused-tickets','fare-optimization','dispatch','crm','travelers','documents','shares','tasks','notifications','analytics','revenue'],
+  airline_operations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-charters','pss-charter-flights','seat-hold','pss-checkins','pss-weather','pss-airport-docs','disruptions','dispatch','pss-ticket-status','authority-messages','group-bookings','pss-trace','documents','shares','tasks','notifications','intelligence','analytics','revenue'],
   agency_admin: ['pss-workspace','pss-bookings','agency-wallet','crm','finance','invoicing','credit-notes','payments','estimates','documents','shares','tasks','notifications'],
   agency_agent: ['pss-workspace','pss-bookings','agency-wallet','crm','finance','invoicing','credit-notes','payments','estimates','documents','shares','tasks','notifications'],
   viewer: ['dashboard','analytics']

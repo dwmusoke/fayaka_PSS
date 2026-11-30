@@ -205,7 +205,7 @@ ROLE_API = {
                              '/api/setup/fare-optimization', '/api/automation/run', '/api/documents',
                              '/api/shares', '/api/tasks', '/api/notifications', '/api/session', '/api/logout'),
     'airline_reservations': ('/api/dashboard', '/api/analytics', '/api/revenue/', '/api/reports/', '/api/global-search', '/api/orders',
-                              '/api/customers', '/api/travelers', '/api/pss/', '/api/documents', '/api/messages',
+                              '/api/customers', '/api/travelers', '/api/pss/', '/api/documents', '/api/messages', '/api/groups',
                                                              '/api/shares', '/api/tasks', '/api/notifications', '/api/session', '/api/logout',
                                '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
                                '/api/setup/pss-weather', '/api/automation/run'),
@@ -213,7 +213,7 @@ ROLE_API = {
                             '/api/orders', '/api/travelers', '/api/tasks', '/api/notifications',
                                                           '/api/documents', '/api/session', '/api/logout',
                                                               '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
-                                '/api/setup/pss-weather', '/api/automation/run', '/api/messages'),
+                                '/api/setup/pss-weather', '/api/automation/run', '/api/messages', '/api/groups'),
     'agency_admin': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/agency/search',
                      '/api/pss/partner-workspace',
                      '/api/pss/partner-clients', '/api/pss/partner-bookings/', '/api/pss/partner-payments/',
@@ -1576,6 +1576,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_message_download(tenant_id, path.split('/')[3], qs)
             if path.startswith('/api/messages/') and method in ('GET', 'DELETE'):
                 return self.api_message_mutate(tenant_id, path.rsplit('/', 1)[-1], user_id, method)
+            if path == '/api/groups' and method == 'GET':
+                return self.api_groups_list(tenant_id, qs)
+            if path == '/api/groups' and method == 'POST':
+                return self.api_group_create(tenant_id, user_id)
+            if path.startswith('/api/groups/') and path.endswith('/quote') and method == 'POST':
+                return self.api_group_quote(tenant_id, path.split('/')[3], user_id)
+            if path.startswith('/api/groups/') and path.endswith('/passengers') and method == 'POST':
+                return self.api_group_passenger_add(tenant_id, path.split('/')[3], user_id)
+            if path.startswith('/api/groups/') and '/passengers/' in path and method == 'DELETE':
+                return self.api_group_passenger_delete(tenant_id, path.split('/')[3], path.split('/')[5])
+            if path.startswith('/api/groups/') and path.endswith('/payments') and method == 'POST':
+                return self.api_group_payment_add(tenant_id, path.split('/')[3], user_id)
+            if path.startswith('/api/groups/') and path.endswith('/convert') and method == 'POST':
+                return self.api_group_convert(tenant_id, path.split('/')[3], user_id)
+            if path.startswith('/api/groups/') and method in ('GET', 'PUT', 'DELETE'):
+                return self.api_group_mutate(tenant_id, path.rsplit('/', 1)[-1], user_id, method)
             if path == '/api/branding' and method == 'GET':
                 return self.api_branding_get(tenant_id)
             if path == '/api/branding' and method == 'POST':
@@ -4603,6 +4619,209 @@ class Handler(BaseHTTPRequestHandler):
         fname = f"{row.get('reference') or 'message'}.txt"
         return self._send((row.get('payload') or '').encode('utf-8'), 200, 'text/plain; charset=utf-8',
                           {'Content-Disposition': f'attachment; filename="{fname}"'})
+
+    def api_groups_list(self, tenant_id, qs):
+        status = (qs.get('status') or [''])[0].strip()
+        sql = "SELECT * FROM group_bookings WHERE tenant_id=?"
+        args = [tenant_id]
+        if status:
+            sql += " AND status=?"; args.append(status)
+        sql += " ORDER BY id DESC LIMIT 300"
+        with db() as conn:
+            rows = q(conn, sql, args)
+            for r in rows:
+                r['pax_added'] = q(conn, "SELECT COUNT(*) c FROM group_passengers WHERE tenant_id=? AND group_id=?", (tenant_id, r['id']), one=True)['c']
+                r['paid'] = q(conn, "SELECT COALESCE(SUM(amount),0) c FROM group_payments WHERE tenant_id=? AND group_id=?", (tenant_id, r['id']), one=True)['c']
+        return self._json({'groups': rows})
+
+    def api_group_create(self, tenant_id, user_id):
+        data = read_json(self)
+        name = (data.get('group_name') or '').strip()
+        if not name:
+            return self._json({'error': 'group_name required'}, 400)
+        flight_date = (data.get('flight_date') or '').strip() or None
+        with db() as conn:
+            dupe = q(conn, """SELECT id FROM group_bookings WHERE tenant_id=? AND lower(group_name)=lower(?)
+                              AND (? IS NULL OR flight_date=?) AND created_at>=? LIMIT 1""",
+                     (tenant_id, name, flight_date, flight_date, (datetime.utcnow() - timedelta(days=30)).strftime('%Y-%m-%dT%H:%M:%SZ')), one=True)
+            if dupe:
+                return self._json({'error': 'Possible duplicate group request', 'group_id': dupe['id']}, 409)
+            ts = now_iso()
+            cur = conn.execute("""INSERT INTO group_bookings
+                (tenant_id,group_no,group_name,contact_name,contact_email,contact_phone,origin,destination,flight_date,flight_id,
+                 pax_count,quote_amount,deposit_amount,deadline,currency,status,notes,created_by,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'requested',?,?,?,?)""",
+                (tenant_id, self._psn('GR'), name, data.get('contact_name'), data.get('contact_email'), data.get('contact_phone'),
+                 (data.get('origin') or '').upper() or None, (data.get('destination') or '').upper() or None,
+                 flight_date, self._oid(data.get('flight_id')) or None, int(data.get('pax_count') or 0),
+                 float(data.get('quote_amount') or 0), float(data.get('deposit_amount') or 0), data.get('deadline') or None,
+                 (data.get('currency') or 'USD').upper(), data.get('notes'), user_id, ts, ts))
+            gid = int(cur.lastrowid)
+            self._activity(conn, tenant_id, 'group_booking', gid, 'group_requested', name, user_id)
+            log_audit(conn, tenant_id, user_id, 'create', 'group_booking', gid, {'group_name': name})
+        return self._json({'ok': True, 'group_id': gid})
+
+    def api_group_mutate(self, tenant_id, gid, user_id, method):
+        gid = self._oid(gid)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Group not found'}, 404)
+            if method == 'GET':
+                return self._json({
+                    'group': row,
+                    'passengers': q(conn, "SELECT * FROM group_passengers WHERE tenant_id=? AND group_id=? ORDER BY id", (tenant_id, gid)),
+                    'payments': q(conn, "SELECT * FROM group_payments WHERE tenant_id=? AND group_id=? ORDER BY id DESC", (tenant_id, gid)),
+                    'bookings': q(conn, "SELECT id,pnr,ticket_status,payment_status FROM pss_bookings WHERE tenant_id=? AND group_id=? ORDER BY id", (tenant_id, gid)),
+                })
+            if method == 'DELETE':
+                conn.execute("DELETE FROM group_passengers WHERE tenant_id=? AND group_id=?", (tenant_id, gid))
+                conn.execute("DELETE FROM group_payments WHERE tenant_id=? AND group_id=?", (tenant_id, gid))
+                conn.execute("DELETE FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id))
+                log_audit(conn, tenant_id, user_id, 'delete', 'group_booking', gid, {'group_no': row.get('group_no')})
+                return self._json({'ok': True})
+            data = read_json(self)
+            fields = {}
+            for key in ('group_name','contact_name','contact_email','contact_phone','origin','destination','flight_date','deadline','currency','status','notes'):
+                if key in data:
+                    fields[key] = data[key]
+            for key in ('pax_count','quote_amount','deposit_amount'):
+                if key in data:
+                    fields[key] = float(data[key]) if key != 'pax_count' else int(data[key])
+            if 'flight_id' in data:
+                fields['flight_id'] = self._oid(data['flight_id']) or None
+            fields['updated_at'] = now_iso()
+            sets = ','.join(f'{k}=?' for k in fields)
+            conn.execute(f"UPDATE group_bookings SET {sets} WHERE id=? AND tenant_id=?", list(fields.values()) + [gid, tenant_id])
+            log_audit(conn, tenant_id, user_id, 'update', 'group_booking', gid, {'group_no': row.get('group_no')})
+        return self._json({'ok': True})
+
+    def api_group_quote(self, tenant_id, gid, user_id):
+        gid = self._oid(gid)
+        data = read_json(self)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Group not found'}, 404)
+            quote = float(data.get('quote_amount') or row.get('quote_amount') or 0)
+            deposit = float(data.get('deposit_amount') or row.get('deposit_amount') or 0)
+            conn.execute("UPDATE group_bookings SET quote_amount=?,deposit_amount=?,deadline=?,status='quoted',updated_at=? WHERE id=? AND tenant_id=?",
+                         (quote, deposit, data.get('deadline') or row.get('deadline'), now_iso(), gid, tenant_id))
+            self._activity(conn, tenant_id, 'group_booking', gid, 'group_quoted', str(quote), user_id)
+        return self._json({'ok': True})
+
+    def api_group_passenger_add(self, tenant_id, gid, user_id):
+        gid = self._oid(gid)
+        data = read_json(self)
+        items = data.get('passengers')
+        if not isinstance(items, list):
+            items = [data]
+        added = 0
+        with db() as conn:
+            row = q(conn, "SELECT id FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Group not found'}, 404)
+            for item in items:
+                name = str(item.get('full_name') or '').strip()
+                if not name:
+                    continue
+                ts = now_iso()
+                conn.execute("""INSERT INTO group_passengers
+                    (tenant_id,group_id,full_name,passenger_type,doc_no,dob,nationality,status,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,'pending',?,?)""",
+                    (tenant_id, gid, name, item.get('passenger_type') or 'ADT', item.get('doc_no'), item.get('dob'), item.get('nationality'), ts, ts))
+                added += 1
+            self._activity(conn, tenant_id, 'group_booking', gid, 'passengers_added', str(added), user_id)
+        return self._json({'ok': True, 'added': added})
+
+    def api_group_passenger_delete(self, tenant_id, gid, pid):
+        with db() as conn:
+            conn.execute("DELETE FROM group_passengers WHERE id=? AND group_id=? AND tenant_id=?", (self._oid(pid), self._oid(gid), tenant_id))
+        return self._json({'ok': True})
+
+    def api_group_payment_add(self, tenant_id, gid, user_id):
+        gid = self._oid(gid)
+        data = read_json(self)
+        amount = float(data.get('amount') or 0)
+        if amount <= 0:
+            return self._json({'error': 'amount required'}, 400)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Group not found'}, 404)
+            conn.execute("""INSERT INTO group_payments
+                (tenant_id,group_id,amount,method,reference,paid_at,created_by,created_at)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                (tenant_id, gid, amount, data.get('method') or 'cash', data.get('reference'),
+                 data.get('paid_at') or now_iso(), user_id, now_iso()))
+            paid = float(q(conn, "SELECT COALESCE(SUM(amount),0) v FROM group_payments WHERE tenant_id=? AND group_id=?", (tenant_id, gid), one=True)['v'])
+            deposit = float(row.get('deposit_amount') or 0)
+            status = 'deposit_paid' if paid >= deposit > 0 else ('payment_partial' if paid > 0 else 'quoted')
+            conn.execute("UPDATE group_bookings SET status=?,updated_at=? WHERE id=? AND tenant_id=?", (status, now_iso(), gid, tenant_id))
+            self._activity(conn, tenant_id, 'group_booking', gid, 'payment_recorded', str(amount), user_id)
+        return self._json({'ok': True, 'paid': paid, 'status': status})
+
+    def api_group_convert(self, tenant_id, gid, user_id):
+        gid = self._oid(gid)
+        with db() as conn:
+            group = q(conn, "SELECT * FROM group_bookings WHERE id=? AND tenant_id=?", (gid, tenant_id), one=True)
+            if not group:
+                return self._json({'error': 'Group not found'}, 404)
+            if group.get('status') == 'ticketed':
+                return self._json({'error': 'Group already converted'}, 400)
+            flight_id = self._oid(group.get('flight_id'))
+            if not flight_id:
+                return self._json({'error': 'Group has no flight selected'}, 400)
+            pax = q(conn, "SELECT * FROM group_passengers WHERE tenant_id=? AND group_id=? ORDER BY id", (tenant_id, gid))
+            if not pax:
+                return self._json({'error': 'Add passengers before converting'}, 400)
+            ok_limit, limit_msg = check_plan_limit(conn, tenant_id, 'orders')
+            if not ok_limit:
+                return self._json({'error': limit_msg}, 403)
+            flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (flight_id, tenant_id), one=True)
+            if not flight:
+                return self._json({'error': 'Flight not found'}, 404)
+            pnr = (group.get('group_no') or self._psn('GR')).replace('-', '')[:6].upper()
+            itinerary_id = os.urandom(8).hex()
+            trace_id = self._new_trace_id()
+            fare = float(group.get('quote_amount') or 0) / max(1, len(pax))
+            cur = group.get('currency') or flight.get('currency') or 'USD'
+            booking_ids = []
+            conn.execute("SAVEPOINT group_convert")
+            try:
+                for pax_index, p in enumerate(pax):
+                    row_pnr = pnr if pax_index == 0 else f"{pnr}-{pax_index + 1}"
+                    inv_ok, inv_msg = check_inventory_gate(conn, tenant_id, flight_id, 'ALL', 'Y', 1)
+                    if not inv_ok:
+                        raise ValueError(inv_msg)
+                    reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-1,updated_at=? WHERE id=? AND tenant_id=? AND available_seats>0",
+                                            (now_iso(), flight_id, tenant_id))
+                    if reserved.rowcount < 1:
+                        raise ValueError('No seats available')
+                    conn.execute("""INSERT INTO pss_bookings
+                        (tenant_id,pnr,trip_pnr,flight_id,passenger_name,passenger_type,doc_no,dob,nationality,
+                         contact_email,contact_phone,airport_code,fare_class,fare_amount,total_amount,currency,
+                         ticket_status,payment_status,booking_status,group_id,booking_source,trace_id,itinerary_id,
+                         trip_type,segment_index,created_by,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unissued','pending','confirmed',?,'group',?,?,?,?,?,?,?)""",
+                        (tenant_id, row_pnr, pnr, flight_id, p['full_name'], p.get('passenger_type') or 'ADT', p.get('doc_no'),
+                         p.get('dob'), p.get('nationality'), group.get('contact_email'), group.get('contact_phone'),
+                         flight.get('origin'), 'Y', fare, fare, cur, gid, trace_id, itinerary_id, 'oneway', 0,
+                         user_id, now_iso(), now_iso()))
+                    bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+                    booking_ids.append(bid)
+                    conn.execute("UPDATE group_passengers SET booking_id=?,status='converted',updated_at=? WHERE id=? AND tenant_id=?",
+                                 (bid, now_iso(), p['id'], tenant_id))
+                    self._seed_tax_lines(conn, tenant_id, bid, {'taxes': 0, 'currency': cur})
+                conn.execute("UPDATE group_bookings SET status='ticketed',updated_at=? WHERE id=? AND tenant_id=?", (now_iso(), gid, tenant_id))
+                conn.execute("RELEASE SAVEPOINT group_convert")
+            except Exception as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT group_convert")
+                conn.execute("RELEASE SAVEPOINT group_convert")
+                return self._json({'error': str(exc)}, 400)
+            self._activity(conn, tenant_id, 'group_booking', gid, 'group_converted', pnr, user_id)
+            log_audit(conn, tenant_id, user_id, 'convert', 'group_booking', gid, {'pnr': pnr, 'pax': len(pax)})
+        return self._json({'ok': True, 'pnr': pnr, 'booking_ids': booking_ids})
 
     def api_shares_list(self, tenant_id):
         with db() as conn:

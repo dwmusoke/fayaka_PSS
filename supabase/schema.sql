@@ -695,6 +695,60 @@ CREATE TABLE IF NOT EXISTS authority_messages (
   UNIQUE(tenant_id, reference)
 );
 
+CREATE TABLE IF NOT EXISTS group_bookings (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  group_no TEXT NOT NULL,
+  group_name TEXT NOT NULL,
+  contact_name TEXT,
+  contact_email TEXT,
+  contact_phone TEXT,
+  origin TEXT,
+  destination TEXT,
+  flight_date TEXT,
+  flight_id INTEGER,
+  pax_count INTEGER DEFAULT 0,
+  quote_amount DOUBLE PRECISION DEFAULT 0,
+  deposit_amount DOUBLE PRECISION DEFAULT 0,
+  deadline TEXT,
+  currency TEXT DEFAULT 'USD',
+  status TEXT DEFAULT 'requested',
+  notes TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, group_no)
+);
+
+CREATE TABLE IF NOT EXISTS group_passengers (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  full_name TEXT NOT NULL,
+  passenger_type TEXT DEFAULT 'ADT',
+  doc_no TEXT,
+  dob TEXT,
+  nationality TEXT,
+  booking_id INTEGER,
+  status TEXT DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+);
+
+CREATE TABLE IF NOT EXISTS group_payments (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  group_id INTEGER NOT NULL,
+  amount DOUBLE PRECISION NOT NULL,
+  method TEXT DEFAULT 'cash',
+  reference TEXT,
+  paid_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(group_id) REFERENCES group_bookings(id)
+);
+
 CREATE TABLE IF NOT EXISTS tenant_branding (
   tenant_id SERIAL PRIMARY KEY,
   company_name TEXT,
@@ -1315,6 +1369,7 @@ CREATE TABLE IF NOT EXISTS pss_bookings (
   ticket_status TEXT DEFAULT 'unissued',
   payment_status TEXT DEFAULT 'pending',
   booking_status TEXT DEFAULT 'confirmed',
+  group_id INTEGER,
   hold_expires_at TEXT,
   agency_id INTEGER,
   booking_source TEXT DEFAULT 'counter',
@@ -2048,6 +2103,7 @@ ALTER TABLE pss_bookings ADD COLUMN IF NOT EXISTS itinerary_id TEXT;
 ALTER TABLE pss_bookings ADD COLUMN IF NOT EXISTS trip_type TEXT DEFAULT 'oneway';
 ALTER TABLE pss_bookings ADD COLUMN IF NOT EXISTS segment_index INTEGER DEFAULT 0;
 ALTER TABLE pss_bookings ADD COLUMN IF NOT EXISTS portal_customer_id INTEGER;
+ALTER TABLE pss_bookings ADD COLUMN IF NOT EXISTS group_id INTEGER;
 ALTER TABLE pss_payments ADD COLUMN IF NOT EXISTS trace_id TEXT;
 ALTER TABLE pss_payments ADD COLUMN IF NOT EXISTS booking_source TEXT;
 ALTER TABLE pss_payments ADD COLUMN IF NOT EXISTS customer_id INTEGER;
