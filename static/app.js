@@ -38,6 +38,7 @@ function showModal(title, html) {
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = html;
   const head = $('#modal .modal-head'); if(head) head.style.display = '';
+  $$('[data-action="modal-close"]', $('#modal-body')).forEach(b=>{ b.onclick = hideModal; });
   $('#modal').classList.remove('hidden');
 }
 function hideModal(){ $('#modal').classList.add('hidden'); const card=$('#modal .modal-card'); if(card){ card.classList.remove('doc-modal-card'); card.classList.remove('form-modal-card'); } const mb=$('#modal-body'); if(mb) mb.classList.remove('doc-modal-body'); }
