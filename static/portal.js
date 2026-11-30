@@ -25,6 +25,7 @@ let tripType = 'oneway';
 let searchData = null;
 let selected = [];
 let selectedSeats = {};
+let portalTenants = [];
 let pax = {adults:1, children:0, infants:0};
 let firstPassengerName = '';
 let portalBranding = null;
@@ -96,6 +97,49 @@ function openStoredDoc(id, qs, label, mime){
   const url = '/api/portal/documents/' + encodeURIComponent(id) + '/download' + (qs ? '?' + qs : '');
   openDocViewer(url + (qs ? '&' : '?') + 'inline=1', label, url);
 }
+async function openOnlineCheckin(){
+  const t = document.getElementById('m-tenant')?.value || tenantFromPath;
+  const pnr = document.getElementById('m-pnr')?.value.trim().toUpperCase();
+  const last = document.getElementById('m-last')?.value.trim();
+  if(!pnr || !last){ toast('Enter PNR and last name first','error'); return; }
+  let data;
+  try{ data = await api('/api/portal/checkin/booking?' + new URLSearchParams({tenant:t,pnr,last_name:last}).toString()); }
+  catch(e){ toast(e.message,'error'); return; }
+  const segs = data.segments||[];
+  let modal = document.getElementById('online-checkin-modal');
+  if(!modal){ modal=document.createElement('div'); modal.id='online-checkin-modal'; modal.className='modal hidden pdf-modal'; document.body.appendChild(modal); }
+  modal.innerHTML = `<div class="modal-card" style="max-height:82vh;overflow:auto">
+    <div class="modal-head"><div><h3>Online check-in · ${esc(pnr)}</h3><div class="muted small">${esc(data.airline?.name||'')}</div></div><button class="portal-btn secondary" onclick="closeOnlineCheckin()">Close</button></div>
+    <div style="padding:14px">
+      ${segs.length?segs.map(s=>`<div class="portal-card" style="margin-bottom:10px"><div><b>${esc(s.flight_no||'Flight')}</b> · ${esc(s.origin||'')} → ${esc(s.destination||'')} · ${esc(s.flight_date||'')} ${esc(s.dep_time||'')}</div>
+        <div class="muted small">${esc(s.passenger_name||'')} · ticket ${esc(s.ticket_number||'Not issued')} · payment ${esc(s.payment_status||'-')}</div>
+        <div class="portal-grid" style="margin-top:8px">
+          <div class="portal-field"><label>Seat</label><input id="ci-seat-${esc(s.id)}" value="${esc(s.seat_no||'')}" placeholder="e.g. 12A"></div>
+          <div class="portal-field"><label>Bags</label><input id="ci-bags-${esc(s.id)}" type="number" min="0" value="0"></div>
+        </div>
+        <div style="margin-top:8px">${s.checked_in?'<span class="muted">Already checked in</span>':s.eligible?`<button class="portal-btn" onclick="submitOnlineCheckin(${js(s.id)})">Check in</button>`:'<span class="muted">Not eligible (ticket or payment incomplete)</span>'}</div>
+      </div>`).join(''):'<div class="muted">No segments found.</div>'}
+      <div id="oci-msg" class="muted" style="margin-top:8px"></div>
+    </div></div>`;
+  modal.classList.remove('hidden');
+  modal.addEventListener('click', e=>{ if(e.target===modal) closeOnlineCheckin(); });
+}
+function closeOnlineCheckin(){ const m=document.getElementById('online-checkin-modal'); if(m) m.classList.add('hidden'); }
+async function submitOnlineCheckin(id){
+  const msg=document.getElementById('oci-msg');
+  const t=document.getElementById('m-tenant')?.value||tenantFromPath;
+  const pnr=document.getElementById('m-pnr')?.value.trim().toUpperCase();
+  const last=document.getElementById('m-last')?.value.trim();
+  try{
+    const r=await api('/api/portal/checkin',{method:'POST',body:JSON.stringify({
+      tenant:t,pnr,last_name:last,booking_id:id,
+      seat_no:document.getElementById('ci-seat-'+id)?.value.trim()||'',
+      bag_count:Number(document.getElementById('ci-bags-'+id)?.value||0)
+    })});
+    if(msg){ msg.className='success'; msg.textContent='Checked in · '+(r.checkin_no||''); }
+    toast('Check-in complete'); closeOnlineCheckin(); loadBooking();
+  }catch(e){ if(msg){ msg.className='error'; msg.textContent=e.message; } else toast(e.message,'error'); }
+}
 function closePdfViewer(){
   const m = document.getElementById('pdf-viewer-modal');
   if(!m) return;
@@ -145,12 +189,42 @@ function addSegment(){
 }
 function removeSegment(btn){ btn.closest('.seg-row').remove(); }
 
+function portalTenantLabel(code){
+  const t = portalTenants.find(x=>x.code===code);
+  return t ? `${t.name} (${t.code})` : (code || 'Select airline');
+}
+function syncAirlinePickers(){
+  ['f-tenant','m-tenant','c-tenant'].forEach(id=>{
+    const input = document.getElementById(id);
+    const btn = document.getElementById(id+'-btn');
+    if(input && btn) btn.textContent = portalTenantLabel(input.value);
+  });
+}
+function setPortalTenant(code){
+  ['f-tenant','m-tenant','c-tenant'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value = code; });
+  syncAirlinePickers();
+}
+function openAirlinePicker(targetId){
+  if(!portalTenants.length) return;
+  const current = document.getElementById(targetId)?.value || tenantFromPath;
+  let modal = document.getElementById('airline-picker-modal');
+  if(!modal){ modal=document.createElement('div'); modal.id='airline-picker-modal'; modal.className='modal hidden'; document.body.appendChild(modal); }
+  modal.innerHTML = `<div class="modal-card" style="max-width:560px"><div class="modal-head"><div><h3 style="margin:0">Select airline</h3><div class="muted small">Choose an airline for this portal action.</div></div><button class="portal-btn secondary" onclick="closeAirlinePicker()">Close</button></div>
+    <div style="padding:14px;display:grid;gap:10px;max-height:60vh;overflow:auto">${portalTenants.map(t=>`<button type="button" class="airline-pick-item ${t.code===current?'active':''}" onclick="chooseAirline(${js(targetId)},${js(t.code)})"><span><b>${esc(t.name)}</b><br><small>${esc(t.code)}</small></span><span>${t.code===current?'Selected':''}</span></button>`).join('')}</div></div>`;
+  modal.classList.remove('hidden');
+  if(!modal._bound){ modal.addEventListener('click', e=>{ if(e.target===modal) closeAirlinePicker(); }); modal._bound=true; }
+}
+function closeAirlinePicker(){ const m=document.getElementById('airline-picker-modal'); if(m) m.classList.add('hidden'); }
+async function chooseAirline(targetId, code){
+  setPortalTenant(code);
+  closeAirlinePicker();
+  if(targetId==='f-tenant' || targetId==='c-tenant'){ await loadPortalBranding(); loadDisruptions(); loadTicketStatus(); }
+}
 async function init(){
   const d = await api('/api/portal/tenants');
-  const tenants = d.tenants||[];
-  const selectedTenant = tenants.some(t=>t.code===tenantFromPath) ? tenantFromPath : (tenants[0]?.code || tenantFromPath);
-  const opts = tenants.map((t,i)=>`<option value="${esc(t.code)}" ${t.code===selectedTenant?'selected':''}>${esc(t.name)} (${esc(t.code)})</option>`).join('');
-  ['f-tenant','m-tenant','c-tenant'].forEach(id=>{ document.getElementById(id).innerHTML = opts; });
+  portalTenants = d.tenants||[];
+  const selectedTenant = portalTenants.some(t=>t.code===tenantFromPath) ? tenantFromPath : (portalTenants[0]?.code || tenantFromPath);
+  setPortalTenant(selectedTenant);
   await loadPortalBranding();
   const modal = document.getElementById('flight-detail-modal');
   if(modal) modal.addEventListener('click', e=>{ if(e.target === modal) closeFlightDetails(); });
@@ -585,7 +659,7 @@ async function submitCharter(){
 function prefillManage(pnr, tenantCode, passengerName){
   showTab('manage');
   document.getElementById('m-pnr').value=pnr;
-  if(tenantCode) document.getElementById('m-tenant').value=tenantCode;
+  if(tenantCode){ setPortalTenant(tenantCode); }
   const source = passengerName || firstPassengerName || '';
   document.getElementById('m-last').value = source.trim().split(/\s+/).pop() || '';
   loadBooking();
@@ -612,7 +686,8 @@ async function loadBooking(){
         <div style="margin-top:6px">${p.erp_payment_id
           ? `<button class="pdf-link muted" onclick="openPdf(${js('receipt')},${js(p.erp_payment_id)},${js(pnr)},${js(last)},${js(docTenant())},${js('Payment receipt')})">Receipt PDF</button>`
           : '<span class="muted">Receipt issuing…</span>'}</div></div>`).join('')||'<div class="muted">No payments recorded</div>';
-    const cis = (d.checkins||[]).map(c=>`<div class="trace-item"><b>${esc(c.checkin_no)}</b> · seat ${esc(c.seat_no)} · ${esc(c.status)}</div>`).join('')||'<div class="muted">Not checked in yet</div>';
+    const cis = (d.checkins||[]).map(c=>`<div class="trace-item"><b>${esc(c.checkin_no)}</b> · seat ${esc(c.seat_no)} · ${esc(c.status)}
+      <div style="margin-top:6px"><button class="pdf-link muted" onclick="openPdf(${js('boardingpass')},${js(c.id)},${js(pnr)},${js(last)},${js(docTenant())},${js('Boarding pass')})">Boarding pass PDF</button></div></div>`).join('')||'<div class="muted">Not checked in yet</div>';
     const anc = (d.ancillaries||[]).map(a=>`<div class="trace-item"><b>${esc(a.description)}</b> · ${money(a.amount,a.currency)}</div>`).join('')||'<div class="muted">No extras</div>';
     const tr = (d.trace||[]).map(t=>`<div class="trace-item"><b>${esc(t.action)}</b> · ${esc(t.source)}<small>${esc(t.actor)} · ${esc(t.created_at)} · ${esc(t.detail||'')}</small></div>`).join('')||'<div class="muted">No trace events</div>';
     const total = Math.round((rows.reduce((a,b)=>a+Number(b.total_amount||0),0) +
@@ -645,7 +720,7 @@ async function loadBooking(){
         </div><div style="margin-top:10px"><button class="portal-btn secondary" onclick="uploadTravelDoc()">Upload document</button></div>
         <div id="mt-msg" class="muted" style="margin-top:8px"></div></div>
       <div class="portal-card"><h3>Ancillary services</h3>${anc}</div>
-       <div class="portal-card"><h3>Check-in</h3>${cis}</div>
+       <div class="portal-card"><h3>Check-in</h3>${cis}<div style="margin-top:10px"><button class="portal-btn" onclick="openOnlineCheckin()">Check in online</button></div><div id="checkin-msg" class="muted" style="margin-top:8px"></div></div>
        <div class="portal-card"><h3>Traceability</h3>${tr}</div>`;
     api('/api/portal/documents?'+docQs).then(r=>{
       const el = document.getElementById('trip-docs'); if(!el) return;

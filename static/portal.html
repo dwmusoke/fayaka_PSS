@@ -124,8 +124,13 @@
       .portal-card { background: rgba(255,255,255,.96); border: 1px solid var(--line); border-radius: 20px; padding: 22px; margin-bottom: 14px; box-shadow: var(--shadow-md); backdrop-filter: blur(2px); }
       .portal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
       .portal-field label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--slate); margin-bottom: 5px; }
-      .portal-field input, .portal-field select { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; background: #fff; transition: border-color .15s, box-shadow .15s; }
-      .portal-field input:focus, .portal-field select:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px rgba(14,116,144,.12); }
+      .portal-field input, .portal-field select, .portal-field .airline-pick { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 14px; background: #fff; transition: border-color .15s, box-shadow .15s; }
+      .portal-field input:focus, .portal-field select:focus, .portal-field .airline-pick:focus, .portal-field .airline-pick:hover { outline: none; border-color: var(--teal); box-shadow: 0 0 0 3px rgba(14,116,144,.12); }
+      .portal-field .airline-pick { text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
+      .airline-pick-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: pointer; font: inherit; width: 100%; text-align: left; color: var(--ink); }
+      .airline-pick-item:hover { border-color: var(--teal); background: #f0f9ff; }
+      .airline-pick-item.active { border-color: var(--teal); background: #ecfeff; box-shadow: 0 0 0 2px rgba(14,116,144,.12); }
+      .airline-pick-item small { color: var(--slate); font-size: 12px; }
       .portal-btn { border: 0; background: linear-gradient(135deg, var(--amber), var(--amber-2)); color: #fff; padding: 11px 20px; border-radius: 10px; font-weight: 700; cursor: pointer; box-shadow: 0 6px 14px rgba(245,158,11,.25); transition: all .15s; }
       .portal-btn:hover { filter: brightness(1.03); transform: translateY(-1px); }
       .portal-btn.secondary { background: #eef4ff; color: var(--navy); box-shadow: none; }
@@ -290,7 +295,7 @@
 
         <div id="search-box">
           <div id="simple-search" class="portal-grid">
-            <div class="portal-field"><label>Airline</label><select id="f-tenant"></select></div>
+            <div class="portal-field"><label>Airline</label><input type="hidden" id="f-tenant" /><button type="button" class="airline-pick" id="f-tenant-btn" onclick="openAirlinePicker('f-tenant')">Select airline</button></div>
             <div class="portal-field"><label>From</label><input id="f-origin" placeholder="KLA" maxlength="3" /></div>
             <div class="portal-field"><label>To</label><input id="f-destination" placeholder="DXB" maxlength="3" /></div>
             <div class="portal-field"><label>Depart</label><input id="f-date" type="date" /></div>
@@ -309,7 +314,7 @@
 
         <div id="charter-box" class="hidden">
           <div class="portal-grid">
-            <div class="portal-field"><label>Airline</label><select id="c-tenant"></select></div>
+            <div class="portal-field"><label>Airline</label><input type="hidden" id="c-tenant" /><button type="button" class="airline-pick" id="c-tenant-btn" onclick="openAirlinePicker('c-tenant')">Select airline</button></div>
             <div class="portal-field"><label>Client / company</label><input id="c-client" placeholder="Your organisation" /></div>
             <div class="portal-field"><label>Email</label><input id="c-email" type="email" /></div>
             <div class="portal-field"><label>Phone</label><input id="c-phone" /></div>
@@ -355,7 +360,7 @@
     <div id="pane-manage" class="hidden">
       <div class="portal-card">
         <div class="portal-grid">
-          <div class="portal-field"><label>Airline</label><select id="m-tenant"></select></div>
+          <div class="portal-field"><label>Airline</label><input type="hidden" id="m-tenant" /><button type="button" class="airline-pick" id="m-tenant-btn" onclick="openAirlinePicker('m-tenant')">Select airline</button></div>
           <div class="portal-field"><label>PNR</label><input id="m-pnr" placeholder="ABC123" /></div>
           <div class="portal-field"><label>Passenger last name</label><input id="m-last" /></div>
           <div class="portal-field" style="display:flex;align-items:end"><button class="portal-btn" onclick="loadBooking()">Find booking</button></div>
@@ -379,7 +384,7 @@
     </div>
   </div>
   <script src="/config.js?v=20261123h" onerror="window.__portalFatal&&window.__portalFatal('config.js failed to load')"></script>
-  <script src="/portal.js?v=20261128a" onerror="window.__portalFatal&&window.__portalFatal('portal.js failed to load (network/MIME/CSP)')"></script>
+  <script src="/portal.js?v=20261130b" onerror="window.__portalFatal&&window.__portalFatal('portal.js failed to load (network/MIME/CSP)')"></script>
   <script type="text/plain" id="portal-inline-backup">
     window.__portalUnusedInlineGuard = true;
     const parts = location.pathname.split('/').filter(Boolean);

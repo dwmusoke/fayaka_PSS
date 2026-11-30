@@ -992,6 +992,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_portal_pay()
             if path == '/api/portal/booking' and method == 'GET':
                 return self.api_portal_booking(qs)
+            if path == '/api/portal/checkin/booking' and method == 'GET':
+                return self.api_portal_checkin_lookup(qs)
+            if path == '/api/portal/checkin' and method == 'POST':
+                return self.api_portal_checkin_create()
             if path.startswith('/api/agency/offer/') and path.endswith('/bookings') and method == 'GET':
                 return self.api_agency_offer_bookings(path.split('/')[4])
             if path.startswith('/api/agency/offer/') and path.endswith('/book') and method == 'POST':
@@ -4322,7 +4326,7 @@ class Handler(BaseHTTPRequestHandler):
                     last = (qs.get('last_name') or [''])[0].strip().lower()
                     tcode = (qs.get('tenant') or [''])[0].strip()
                     if not sess:
-                        if not pnr or not last or entity_type not in ('pss_booking', 'invoice', 'payment'):
+                        if not pnr or not last or entity_type not in ('pss_booking', 'invoice', 'payment', 'pss_checkin'):
                             return self._json({'error': 'Unauthorized'}, 401)
                         trow = self._portal_tenant(tcode) if tcode else None
                         tid = trow['id'] if trow else None
@@ -4339,6 +4343,12 @@ class Handler(BaseHTTPRequestHandler):
                                 return self._json({'error': 'Document not found'}, 404)
                             tid = tid or pay.get('tenant_id')
                             bid = pay.get('pss_booking_id')
+                        elif entity_type == 'pss_checkin':
+                            ci = q(conn, "SELECT tenant_id,booking_id,pnr FROM pss_checkins WHERE id=?", (self._oid(oid),), one=True)
+                            if not ci:
+                                return self._json({'error': 'Document not found'}, 404)
+                            tid = tid or ci.get('tenant_id')
+                            bid = ci.get('booking_id')
                         if not tid or not bid:
                             return self._json({'error': 'Access denied'}, 403)
                         trip = q(conn, """SELECT id,passenger_name FROM pss_bookings
@@ -7546,45 +7556,50 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'Unknown airline portal'}, 404)
         if not data.get('client_name'):
             return self._json({'error': 'client_name required'}, 400)
-        with db() as conn:
-            request_no = self._psn('CHR')
-            trace_id = self._new_trace_id()
-            conn.execute("""INSERT INTO pss_charter_requests(tenant_id,request_no,client_name,contact_email,contact_phone,
-                            origin,destination,flight_date,pax_count,aircraft_type,requirements,status,quoted_amount,currency,created_by,created_at,updated_at)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,'new',0,?,NULL,?,?)""",
-                         (tenant['id'], request_no, data.get('client_name'), data.get('email'), data.get('phone'),
-                          data.get('origin'), data.get('destination'), data.get('flight_date'),
-                          data.get('pax_count'), data.get('aircraft_type'), data.get('requirements'),
-                           data.get('currency') or self._tenant_currency(conn, tenant['id']) or 'USD', now_iso(), now_iso()))
-            rid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
-            self._trace(conn, tenant['id'], 'portal', 'pss_charter_request', rid, 'charter_requested',
-                        data.get('client_name'), f"{request_no} · {data.get('origin')}-{data.get('destination')}", trace_id, self)
-            email = (data.get('email') or '').strip() or None
-            client = (data.get('client_name') or '').strip()
-            cid = None
-            if email:
-                hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(email)=lower(?)", (tenant['id'], email), one=True)
-                cid = hit['id'] if hit else None
-            if not cid and client:
-                hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(trim(COALESCE(name,'')))=lower(trim(?))",
-                        (tenant['id'], client), one=True)
-                cid = hit['id'] if hit else None
-            if not cid:
-                cur = conn.execute("""INSERT INTO customers(tenant_id,type,name,company,email,phone,notes,created_at,source,source_ref)
-                                      VALUES (?,?,?,?,?,?,?,?, 'portal', ?)""",
-                                   (tenant['id'], 'B2B', client, client, email, data.get('phone'),
-                                    f"Charter request {request_no}", now_iso(), request_no))
-                cid = cur.lastrowid
-            else:
-                conn.execute("""UPDATE customers SET email=COALESCE(email,?), phone=COALESCE(phone,?),
-                                notes=COALESCE(NULLIF(notes,''), ?) WHERE id=? AND tenant_id=?""",
-                             (email, data.get('phone'), f"Charter request {request_no}", cid, tenant['id']))
-            try:
-                self._activity(conn, tenant['id'], 'customer', cid, 'charter_request',
-                               f"{request_no} · {client}", 'portal')
-            except Exception:
-                pass
-        return self._json({'ok': True, 'request_no': request_no, 'trace_id': trace_id})
+        try:
+            with db() as conn:
+                request_no = self._psn('CHR')
+                trace_id = self._new_trace_id()
+                cur = conn.execute("""INSERT INTO pss_charter_requests(tenant_id,request_no,client_name,contact_email,contact_phone,
+                                origin,destination,flight_date,pax_count,aircraft_type,requirements,status,quoted_amount,currency,created_by,created_at,updated_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,'new',0,?,NULL,?,?)""",
+                             (tenant['id'], request_no, data.get('client_name'), data.get('email'), data.get('phone'),
+                              data.get('origin'), data.get('destination'), data.get('flight_date'),
+                              data.get('pax_count'), data.get('aircraft_type'), data.get('requirements'),
+                               data.get('currency') or self._tenant_currency(conn, tenant['id']) or 'USD', now_iso(), now_iso()))
+                rid = cur.lastrowid or (q(conn, "SELECT id FROM pss_charter_requests WHERE tenant_id=? AND request_no=?", (tenant['id'], request_no), one=True) or {}).get('id')
+                if rid:
+                    self._trace(conn, tenant['id'], 'portal', 'pss_charter_request', rid, 'charter_requested',
+                                data.get('client_name'), f"{request_no} {data.get('origin')}-{data.get('destination')}", trace_id, self)
+                email = (data.get('email') or '').strip() or None
+                client = (data.get('client_name') or '').strip()
+                cid = None
+                try:
+                    if email:
+                        hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(email)=lower(?)", (tenant['id'], email), one=True)
+                        cid = hit['id'] if hit else None
+                    if not cid and client:
+                        hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(trim(COALESCE(name,'')))=lower(trim(?))",
+                                (tenant['id'], client), one=True)
+                        cid = hit['id'] if hit else None
+                    if not cid:
+                        cur = conn.execute("""INSERT INTO customers(tenant_id,type,name,company,email,phone,notes,created_at,source,source_ref)
+                                              VALUES (?,?,?,?,?,?,?,?, 'portal', ?)""",
+                                           (tenant['id'], 'B2B', client, client, email, data.get('phone'),
+                                            f"Charter request {request_no}", now_iso(), request_no))
+                        cid = cur.lastrowid
+                    else:
+                        conn.execute("""UPDATE customers SET email=COALESCE(email,?), phone=COALESCE(phone,?),
+                                        notes=COALESCE(NULLIF(notes,''), ?) WHERE id=? AND tenant_id=?""",
+                                     (email, data.get('phone'), f"Charter request {request_no}", cid, tenant['id']))
+                    if cid and rid:
+                        self._activity(conn, tenant['id'], 'customer', cid, 'charter_request',
+                                       f"{request_no} {client}", 'portal')
+                except Exception:
+                    pass
+            return self._json({'ok': True, 'request_no': request_no, 'trace_id': trace_id})
+        except Exception as e:
+            return self._json({'error': f'Charter request failed: {e}'}, 500)
 
     def api_portal_book(self):
         data = read_json(self)
@@ -7819,7 +7834,7 @@ class Handler(BaseHTTPRequestHandler):
             elif not any(self._last_name_matches(r.get('passenger_name'), last) for r in rows):
                 return self._json({'error': 'PNR or passenger name does not match'}, 404)
             pays = q(conn, "SELECT id,erp_payment_id,payment_no,amount,status,method,currency,paid_at FROM pss_payments WHERE tenant_id=? AND pnr=? ORDER BY id DESC", (tenant['id'], pnr))
-            cis = q(conn, "SELECT ci.checkin_no,ci.pnr,ci.seat_no,ci.status,ci.checked_in_at FROM pss_checkins ci WHERE ci.tenant_id=? AND ci.pnr=? ORDER BY ci.id DESC", (tenant['id'], pnr))
+            cis = q(conn, "SELECT ci.id,ci.checkin_no,ci.pnr,ci.seat_no,ci.status,ci.checked_in_at FROM pss_checkins ci WHERE ci.tenant_id=? AND ci.pnr=? ORDER BY ci.id DESC", (tenant['id'], pnr))
             anc = q(conn, "SELECT sale_no,description,quantity,amount,currency FROM pss_ancillary_sales WHERE tenant_id=? AND booking_id IN (SELECT id FROM pss_bookings WHERE tenant_id=? AND (pnr=? OR trip_pnr=?)) ORDER BY id DESC", (tenant['id'], tenant['id'], pnr, pnr))
             invoice_rows = q(conn, "SELECT id,invoice_no,status,total,amount_paid,balance,currency,issue_date FROM invoices WHERE tenant_id=? AND pss_booking_id IN (SELECT id FROM pss_bookings WHERE tenant_id=? AND (pnr=? OR trip_pnr=?)) ORDER BY id", (tenant['id'], tenant['id'], pnr, pnr))
             invoices, seen_invoices = [], set()
@@ -7834,6 +7849,74 @@ class Handler(BaseHTTPRequestHandler):
                            'ancillaries': anc, 'invoices': invoices, 'trace': traces, 'airline': tenant,
                            'trip_pnr': rows[0].get('trip_pnr') or pnr, 'itinerary_id': rows[0].get('itinerary_id')})
 
+
+    def _portal_checkin_rows(self, tenant_id, pnr, last, psess=None):
+        with db() as conn:
+            rows = q(conn, """SELECT b.*, f.flight_no, f.origin, f.destination, f.flight_date, f.dep_time, f.arr_time,
+                                     f.gate, f.terminal, f.aircraft
+                              FROM pss_bookings b LEFT JOIN pss_flights f ON f.id=b.flight_id
+                              WHERE b.tenant_id=? AND (b.pnr=? OR b.trip_pnr=?) ORDER BY b.segment_index, b.id""",
+                     (tenant_id, pnr, pnr))
+        if psess:
+            rows = [r for r in rows if r.get('portal_customer_id') == psess.get('customer_id')]
+            return rows or None
+        if not any(self._last_name_matches(r.get('passenger_name'), last) for r in rows):
+            return None
+        return rows or None
+
+    def api_portal_checkin_lookup(self, qs):
+        tenant = self._portal_tenant((qs.get('tenant') or [''])[0])
+        if not tenant:
+            return self._json({'error': 'Unknown airline portal'}, 404)
+        pnr = (qs.get('pnr') or [''])[0].strip().upper()
+        last = (qs.get('last_name') or [''])[0].strip().lower()
+        if not pnr or not last:
+            return self._json({'error': 'PNR and last name required'}, 400)
+        rows = self._portal_checkin_rows(tenant['id'], pnr, last, get_portal_session(self))
+        if rows is None:
+            return self._json({'error': 'PNR or passenger name does not match'}, 404)
+        with db() as conn:
+            checked = {r['booking_id'] for r in q(conn, "SELECT booking_id FROM pss_checkins WHERE tenant_id=? AND status='checked_in'", (tenant['id'],))}
+        segments = []
+        for r in rows:
+            segments.append({
+                'id': r['id'], 'pnr': r.get('pnr'), 'passenger_name': r.get('passenger_name'),
+                'flight_no': r.get('flight_no'), 'origin': r.get('origin'), 'destination': r.get('destination'),
+                'flight_date': r.get('flight_date'), 'dep_time': r.get('dep_time'), 'arr_time': r.get('arr_time'),
+                'gate': r.get('gate'), 'terminal': r.get('terminal'), 'aircraft': r.get('aircraft'),
+                'seat_no': r.get('seat_no'), 'ticket_number': r.get('ticket_number'),
+                'ticket_status': r.get('ticket_status'), 'payment_status': r.get('payment_status'),
+                'eligible': r.get('ticket_status') == 'issued' and r.get('payment_status') in ('paid', 'captured') and r['id'] not in checked,
+                'checked_in': r['id'] in checked,
+            })
+        return self._json({'airline': {'code': tenant.get('code'), 'name': tenant.get('name')},
+                           'pnr': pnr, 'trip_pnr': rows[0].get('trip_pnr') or pnr, 'segments': segments})
+
+    def api_portal_checkin_create(self):
+        data = read_json(self)
+        tenant = self._portal_tenant(str(data.get('tenant') or '').strip())
+        if not tenant:
+            return self._json({'error': 'Unknown airline portal'}, 404)
+        pnr = str(data.get('pnr') or '').strip().upper()
+        last = str(data.get('last_name') or '').strip().lower()
+        bid = self._oid(data.get('booking_id'))
+        if not pnr or not last or not bid:
+            return self._json({'error': 'PNR, last name and booking are required'}, 400)
+        rows = self._portal_checkin_rows(tenant['id'], pnr, last, get_portal_session(self))
+        if rows is None or not any(r['id'] == bid for r in rows):
+            return self._json({'error': 'PNR or passenger name does not match'}, 404)
+        row = next(r for r in rows if r['id'] == bid)
+        if row.get('ticket_status') != 'issued':
+            return self._json({'error': 'Ticket must be issued before check-in'}, 400)
+        if row.get('payment_status') not in ('paid', 'captured'):
+            return self._json({'error': 'Booking must be paid before check-in'}, 400)
+        with db() as conn:
+            existing = q(conn, "SELECT id FROM pss_checkins WHERE tenant_id=? AND booking_id=? AND status='checked_in'", (tenant['id'], bid), one=True)
+        if existing:
+            return self._json({'error': 'Passenger already checked in'}, 400)
+        payload = {'seat_no': data.get('seat_no'), 'bag_count': int(data.get('bag_count') or 0),
+                   'checkin_method': 'online', 'counter': 'portal', 'agent': 'passenger'}
+        return self.api_pss_booking_checkin(tenant['id'], 'online', bid, data=payload)
 
     def api_agency_offer(self, token):
         with db() as conn:
