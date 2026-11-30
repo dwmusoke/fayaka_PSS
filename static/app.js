@@ -2917,6 +2917,11 @@ async function render_ai_assistant(el){
         <div class="form-cols"><div><label>Flight ID</label><input id="fare-fid" type="number" value="3" style="width:100%"></div><div><label>Cabin</label><select id="fare-cabin"><option>Y</option><option>J</option><option>F</option></select></div><div><label>POS</label><input id="fare-pos" value="WEB" style="width:100%"></div><div><button class="mini-btn primary" id="fare-btn" style="margin-top:20px">Quote</button></div></div>
         <div id="fare-result" class="muted small" style="margin-top:10px"></div>
       </div></div>
+      <div class="panel"><div class="panel-head"><h3>EMD & Interline & Revenue</h3></div><div class="panel-body">
+        <div class="form-cols"><div><label>Issue EMD for sale ID</label><input id="emd-sale" type="number" value="1" style="width:100%"></div><div><button class="mini-btn primary" id="emd-issue-btn" style="margin-top:20px">Issue EMD</button></div></div>
+        <div class="form-cols" style="margin-top:10px"><div><label>Interline partner code</label><input id="inter-code" placeholder="e.g. KL" style="width:100%"></div><div><label>Partner name</label><input id="inter-name" placeholder="e.g. KLM" style="width:100%"></div><div><button class="mini-btn secondary" id="interline-save" style="margin-top:20px">Add agreement</button></div></div>
+        <div class="cta-row" style="margin-top:10px"><button class="mini-btn secondary" id="revenue-adjust">Auto-adjust fares by demand</button></div>
+      </div></div>
       <div class="panel"><div class="panel-head"><h3>Amadeus API (GDS)</h3> <span class="badge info" id="amadeus-status-badge">checking...</span></div><div class="panel-body">
         <div class="form-cols"><div><label>Client ID</label><input id="amadeus-cid" style="width:100%"></div><div><label>Client secret</label><input id="amadeus-secret" type="password" style="width:100%"></div></div>
         <div class="form-cols"><div><label>Environment</label><select id="amadeus-env"><option value="test">Test</option><option value="production">Production</option></select></div><div><button class="mini-btn secondary" id="amadeus-save" style="margin-top:20px">Save config</button></div></div>
@@ -2930,6 +2935,19 @@ async function render_ai_assistant(el){
       const r=await api(`/api/fares/quote?flight_id=${fid}&cabin=${cabin}&pos=${encodeURIComponent(pos)}`);
       const res=$('#fare-result',el); if(res) res.innerHTML=`<b>${esc(r.flight_no)}</b> · base ${esc(r.base_fare)} → fare <b>${esc(r.fare)}</b> + tax ${esc(r.taxes)} = <b>${esc(r.total)}</b> ${esc(r.currency)}<br>family ${esc(r.family||'-')} · load ${esc(r.load_factor)} · days ${esc(r.days_to_departure)}`;
     }catch(e){ const res=$('#fare-result',el); if(res) res.textContent=e.message; }
+  };
+  // EMD issue + interline + revenue auto-adjust
+  const emdBtn=$('#emd-issue-btn',el); if(emdBtn) emdBtn.onclick=async()=>{
+    try{ const sale=$('#emd-sale',el).value; const r=await api('/api/emds/issue',{method:'POST',body:JSON.stringify({ancillary_sale_id:Number(sale)})}); toast('EMD issued: '+(r.emd_no||'')); }
+    catch(e){ toast(e.message,'error'); }
+  };
+  const interBtn=$('#interline-save',el); if(interBtn) interBtn.onclick=async()=>{
+    try{ await api('/api/interline',{method:'POST',body:JSON.stringify({partner_code:$('#inter-code',el).value,partner_name:$('#inter-name',el).value})}); toast('Interline agreement saved'); }
+    catch(e){ toast(e.message,'error'); }
+  };
+  const revBtn=$('#revenue-adjust',el); if(revBtn) revBtn.onclick=async()=>{
+    try{ const r=await api('/api/revenue/auto-adjust',{method:'POST',body:'{}'}); toast(`Adjusted ${r.adjusted} flight fare(s)`); }
+    catch(e){ toast(e.message,'error'); }
   };
   // amadeus status + config + search
   try{ const st=await api('/api/amadeus/status'); const badge=$('#amadeus-status-badge',el); if(badge) badge.textContent=st.configured?`connected (${st.environment})`:'not configured'; }catch(e){}

@@ -1164,6 +1164,58 @@ CREATE TABLE IF NOT EXISTS vouchers (
   updated_at TEXT NOT NULL,
   UNIQUE(tenant_id, voucher_no)
 );
+CREATE TABLE IF NOT EXISTS emds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  emd_no TEXT NOT NULL,
+  booking_id INTEGER,
+  pnr TEXT,
+  ancillary_sale_id INTEGER,
+  ancillary_id INTEGER,
+  description TEXT,
+  amount REAL DEFAULT 0,
+  currency TEXT DEFAULT 'USD',
+  status TEXT DEFAULT 'issued',
+  issued_at TEXT,
+  voided_at TEXT,
+  refunded_at TEXT,
+  coupon_status TEXT DEFAULT 'open for use',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, emd_no)
+);
+CREATE TABLE IF NOT EXISTS interline_agreements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  partner_code TEXT NOT NULL,
+  partner_name TEXT,
+  agreement_no TEXT,
+  scope TEXT DEFAULT 'both',
+  settlement_currency TEXT DEFAULT 'USD',
+  commission_rate REAL DEFAULT 0,
+  status TEXT DEFAULT 'active',
+  valid_from TEXT,
+  valid_to TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, partner_code)
+);
+CREATE TABLE IF NOT EXISTS revenue_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  flight_id INTEGER,
+  flight_no TEXT,
+  flight_date TEXT,
+  action TEXT NOT NULL,
+  old_fare REAL,
+  new_fare REAL,
+  load_factor REAL,
+  demand INTEGER,
+  reason TEXT,
+  applied INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS fare_rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,

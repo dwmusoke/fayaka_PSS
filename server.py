@@ -1049,6 +1049,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_report_export(tenant_id, qs, user_id)
             if path == '/api/loyalty/report' and method == 'GET':
                 return self.api_loyalty_report(tenant_id)
+            # EMD / Interline / Revenue management
+            if path == '/api/emds' and method == 'GET':
+                return self.api_emds_list(tenant_id, qs)
+            if path == '/api/emds/issue' and method == 'POST':
+                return self.api_emd_issue(tenant_id)
+            if path.startswith('/api/emds/') and path.endswith('/void') and method == 'POST':
+                return self.api_emd_void(tenant_id, path.strip('/').split('/')[3])
+            if path.startswith('/api/emds/') and path.endswith('/refund') and method == 'POST':
+                return self.api_emd_refund(tenant_id, path.strip('/').split('/')[3])
+            if path == '/api/interline' and method == 'GET':
+                return self.api_interline_list(tenant_id)
+            if path == '/api/interline' and method == 'POST':
+                return self.api_interline_create(tenant_id)
+            if path == '/api/revenue/actions' and method == 'GET':
+                return self.api_revenue_actions(tenant_id)
+            if path == '/api/revenue/auto-adjust' and method == 'POST':
+                return self.api_revenue_auto_adjust(tenant_id)
             # Amadeus API
             if path == '/api/amadeus/status' and method == 'GET':
                 return self.api_amadeus_status(tenant_id)
@@ -9209,6 +9226,88 @@ class PartnerAPIHandler(Handler):
                                                           'booking_id': booking_id, 'new_flight': new_flight_data}, booking.get('pnr'))
         return self._json({'ok': True, 'rebooking_id': rebooking_id, 'pnr': booking.get('pnr'),
                            'new_flight': new_flight_data, 'notification': {'channel': channel, 'recipient': recipient}})
+
+    def api_emds_list(self, tenant_id, qs):
+        with db() as conn:
+            status = (qs.get('status') or [''])[0]
+            sql = "SELECT * FROM emds WHERE tenant_id=?"
+            args = [tenant_id]
+            if status:
+                sql += " AND status=?"; args.append(status)
+            sql += " ORDER BY id DESC LIMIT 300"
+            rows = q(conn, sql, args)
+        return self._json({'emds': rows})
+
+    def api_emd_issue(self, tenant_id):
+        import emd as _emd
+        data = read_json(self)
+        with db() as conn:
+            ok, result = _emd.issue(conn, tenant_id, self._oid(data.get('ancillary_sale_id')),
+                                    data.get('booking_id'), data.get('pnr'))
+        return self._json({'ok': ok, 'emd_no': result} if ok else {'error': result}, 200 if ok else 400)
+
+    def api_emd_void(self, tenant_id, emd_id):
+        import emd as _emd
+        with db() as conn:
+            ok, msg = _emd.void_emd(conn, tenant_id, self._oid(emd_id))
+        return self._json({'ok': ok, 'message': msg}, 200 if ok else 400)
+
+    def api_emd_refund(self, tenant_id, emd_id):
+        import emd as _emd
+        with db() as conn:
+            ok, msg = _emd.refund_emd(conn, tenant_id, self._oid(emd_id))
+        return self._json({'ok': ok, 'message': msg}, 200 if ok else 400)
+
+    def api_interline_list(self, tenant_id):
+        with db() as conn:
+            rows = q(conn, "SELECT * FROM interline_agreements WHERE tenant_id=? ORDER BY id DESC", (tenant_id,))
+        return self._json({'agreements': rows})
+
+    def api_interline_create(self, tenant_id):
+        data = read_json(self)
+        code = (data.get('partner_code') or '').strip().upper()
+        if not code:
+            return self._json({'error': 'partner_code required'}, 400)
+        with db() as conn:
+            ts = now_iso()
+            try:
+                conn.execute("""INSERT INTO interline_agreements(tenant_id,partner_code,partner_name,agreement_no,scope,settlement_currency,commission_rate,status,valid_from,valid_to,notes,created_at,updated_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             (tenant_id, code, data.get('partner_name'), data.get('agreement_no'),
+                              data.get('scope') or 'both', data.get('settlement_currency') or 'USD',
+                              float(data.get('commission_rate') or 0), data.get('status') or 'active',
+                              data.get('valid_from'), data.get('valid_to'), data.get('notes'), ts, ts))
+            except Exception as e:
+                return self._json({'error': str(e)}, 400)
+            aid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+        return self._json({'ok': True, 'agreement_id': aid})
+
+    def api_revenue_actions(self, tenant_id):
+        with db() as conn:
+            rows = q(conn, "SELECT * FROM revenue_actions WHERE tenant_id=? ORDER BY id DESC LIMIT 200", (tenant_id,))
+        return self._json({'actions': rows})
+
+    def api_revenue_auto_adjust(self, tenant_id):
+        from fare_engine import compute_fare
+        applied = 0
+        with db() as conn:
+            flights = q(conn, "SELECT * FROM pss_flights WHERE tenant_id=? AND LOWER(COALESCE(status,'scheduled'))='scheduled'", (tenant_id,))
+            for f in flights:
+                quote = compute_fare(conn, tenant_id, f, 'Y', 'WEB', f.get('flight_date'))
+                old = float(f.get('base_fare') or 0)
+                new = float(quote.get('fare') or old)
+                if abs(new - old) < 1:
+                    continue
+                action = 'increase' if new > old else 'decrease'
+                conn.execute("UPDATE pss_flights SET base_fare=?,updated_at=? WHERE id=? AND tenant_id=?",
+                             (new, now_iso(), f['id'], tenant_id))
+                conn.execute("""INSERT INTO revenue_actions(tenant_id,flight_id,flight_no,flight_date,action,old_fare,new_fare,load_factor,demand,reason,applied,created_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,1,?)""",
+                             (tenant_id, f['id'], f.get('flight_no'), f.get('flight_date'), action,
+                              old, new, quote.get('load_factor'), quote.get('demand'),
+                              'Automated revenue adjustment from fare engine', now_iso()))
+                applied += 1
+        return self._json({'ok': True, 'adjusted': applied})
 
     def api_amadeus_status(self, tenant_id):
         import amadeus_client as _am
