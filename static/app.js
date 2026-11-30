@@ -63,6 +63,46 @@ const PRIMARY_FIELDS = ['name','full_name','display_name','title','subject','pnr
 async function getBranding(){ if(state.branding) return state.branding; try{ const b=await api('/api/branding'); state.branding=b.branding||b||{}; }catch(e){ state.branding={}; } return state.branding; }
 function buildDetailHeader(b){ const logo = b.logo_data ? `<img src="${esc(b.logo_data)}" class="detail-brand-logo" alt="logo">` : `<div class="detail-brand-mark">${esc((b.logo_text||(b.company_name||'FA')).slice(0,2).toUpperCase())}</div>`; const addr = [b.address||b.location, b.phone, b.email, b.website].filter(Boolean).join(' · '); return `<div class="detail-brand-head"><div class="detail-brand-left">${logo}<div class="detail-brand-text"><div class="detail-brand-company">${esc(b.company_name||b.tenant_name||'Fayaka Airways')}</div><div class="detail-brand-legal">${esc(b.legal_name||'')}</div><div class="detail-brand-addr">${esc(addr)}</div></div></div><div class="detail-brand-right"><div class="detail-brand-doc">Record detail</div><div class="detail-brand-muted">Premium travel record</div></div></div>`; }
 async function showDetailModal(title, row){ const b = await getBranding(); const primary=[],rest=[],system=[]; for(const [k,v] of Object.entries(row||{})){ if(SYSTEM_FIELDS.has(k)) system.push([k,v]); else if(PRIMARY_FIELDS.includes(k)) primary.push([k,v]); else rest.push([k,v]); } const order=[...primary,...rest,...system]; const body=order.map(([k,v])=>{ const cls=SYSTEM_FIELDS.has(k)?'detail-v muted':'detail-v'; return `<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="${cls}">${cellFor(k, isJsonValue(v)?prettyJson(v):v)}</div></div>`; }).join(''); const html=`<div class="detail-brand-card">${buildDetailHeader(b)}<div class="detail-body"><div class="detail-grid">${body}</div></div></div>`; showModal(title, html); const card=$('#modal .modal-card'); if(card) card.classList.add('detail-modal-card'); }
+async function render_documents(el){
+  const meta = viewMeta.documents || ['Documents & Sharing','Branded travel documents, files, client links and live activity','Control Center'];
+  let search = '';
+  const doRender = async () => {
+    let d = {};
+    try{ d = await api('/api/documents' + (search ? '?search=' + encodeURIComponent(search) : '')); }catch(e){
+      el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), '')}<div class="panel"><div class="panel-body error">${esc(e.message||String(e))}</div></div>`;
+      return;
+    }
+    const rows = Array.isArray(d.documents) ? d.documents : [];
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr>
+      <th>ID</th><th>Title</th><th>Category</th><th>File</th><th>Size</th><th>Visibility</th><th>Created</th><th></th>
+    </tr></thead><tbody>${rows.map(r=>`<tr>
+      <td><a class="id-link" href="#" data-key="id" data-val="${esc(r.id)}">${esc(r.id)}</a></td>
+      <td>${esc(r.title||'-')}</td>
+      <td>${esc(r.category||'-')}</td>
+      <td>${esc(r.file_name||'-')}</td>
+      <td>${r.size?fmt(r.size)+' B':'-'}</td>
+      <td>${statusBadge(r.visibility||'internal')}</td>
+      <td>${esc((r.created_at||'').slice(0,16))}</td>
+      <td><div class="actions-cell"><button class="mini-btn secondary" data-action="view-doc" data-id="${esc(r.id)}" data-title="${esc(r.title||'Document')}">View</button><button class="mini-btn" data-action="download-doc" data-id="${esc(r.id)}">Download</button></div></td>
+    </tr>`).join('')}</tbody></table></div>` : `<div class="empty">No documents found${search?` for "${esc(search)}"`:''}.</div>`;
+    el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), `<button class="mini-btn primary" data-action="new-record">+ Add document</button> <button class="mini-btn secondary" data-action="refresh-view">Refresh</button>`)}
+      <div class="panel"><div class="panel-head"><h3>Documents</h3><span class="badge info">${rows.length}</span>
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          <input id="doc-search" class="form-input" placeholder="Search by name or ID..." value="${esc(search)}" style="width:240px">
+          <button class="mini-btn secondary" id="doc-search-btn">Search</button>
+          ${search?`<button class="mini-btn secondary" id="doc-search-clear">Clear</button>`:''}
+        </div>
+      </div><div class="panel-body">${body}</div></div>`;
+    $('#doc-search-btn',el).onclick=()=>{ search=$('#doc-search',el).value.trim(); doRender(); };
+    $('#doc-search',el).onkeydown=e=>{ if(e.key==='Enter'){ search=$('#doc-search',el).value.trim(); doRender(); } };
+    const clr=$('#doc-search-clear',el); if(clr) clr.onclick=()=>{ search=''; doRender(); };
+    $$('[data-action="view-doc"]',el).forEach(b=>b.onclick=()=>openPdfViewer(`/api/documents/${b.getAttribute('data-id')}/download`, b.getAttribute('data-title')||'Document'));
+    $$('[data-action="download-doc"]',el).forEach(b=>b.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/documents/${b.getAttribute('data-id')}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); });
+    el.querySelectorAll('[data-action="new-record"]').forEach(btn=>btn.onclick=()=>{ const schema=(cfgFor('documents').fields||[]); if(!schema.length){ toast('No create form','error'); return; } showModal('New document', `<form id="f-create-documents" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`); const form=document.querySelector('#f-create-documents'); if(form) form.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/documents',{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); doRender(); }catch(err){ toast(err.message,'error'); } }; });
+    el.querySelectorAll('[data-action="refresh-view"]').forEach(btn=>btn.onclick=()=>doRender());
+  };
+  await doRender();
+}
 function badgeForTicket(st){
   if(st==='ticketed') return '<span class="badge good">ticketed</span>';
   if(st==='ticketing_pending') return '<span class="badge warn">pending</span>';

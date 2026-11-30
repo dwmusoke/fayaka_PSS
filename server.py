@@ -4344,9 +4344,16 @@ class Handler(BaseHTTPRequestHandler):
                            'entity_type': share['entity_type'], 'entity_id': share['entity_id']})
 
     def api_documents_list(self, tenant_id, qs):
+        search = (qs.get('search') or qs.get('q') or [''])[0].strip()
         with db() as conn:
-            rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,created_at
-                              FROM documents WHERE tenant_id=? ORDER BY id DESC LIMIT 500""", (tenant_id,))
+            if search:
+                like = f"%{search}%"
+                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,created_at
+                                  FROM documents WHERE tenant_id=? AND (title LIKE ? OR file_name LIKE ? OR CAST(id AS TEXT) LIKE ? OR CAST(entity_id AS TEXT) LIKE ? OR category LIKE ?)
+                                  ORDER BY id DESC LIMIT 500""", (tenant_id, like, like, like, like, like))
+            else:
+                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,created_at
+                                  FROM documents WHERE tenant_id=? ORDER BY id DESC LIMIT 500""", (tenant_id,))
         return self._json({'documents': rows})
 
     def api_document_create(self, tenant_id, user_id):
