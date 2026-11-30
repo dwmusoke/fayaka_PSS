@@ -213,13 +213,15 @@ ROLE_API = {
                                                           '/api/documents', '/api/session', '/api/logout',
                                                              '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
                                '/api/setup/pss-weather', '/api/automation/run'),
-    'agency_admin': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/pss/partner-workspace',
+    'agency_admin': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/agency/search',
+                     '/api/pss/partner-workspace',
                      '/api/pss/partner-clients', '/api/pss/partner-bookings/', '/api/pss/partner-payments/',
                      '/api/pss/partner-users', '/api/pss/bookings', '/api/pss/flights', '/api/pss/stock', '/api/pss/allocations', '/api/pss/wallets',
                      '/api/customers', '/api/estimates', '/api/invoices', '/api/payments',
                      '/api/finance/summary', '/api/credit-notes', '/api/tasks', '/api/notifications',
                      '/api/documents', '/api/shares', '/api/public/share/', '/api/pss/airport-info'),
-    'agency_agent': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/pss/partner-workspace',
+    'agency_agent': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/agency/search',
+                     '/api/pss/partner-workspace',
                      '/api/pss/partner-clients', '/api/pss/partner-bookings/', '/api/pss/partner-payments/',
                      '/api/pss/bookings', '/api/pss/flights', '/api/pss/stock', '/api/pss/allocations', '/api/pss/wallets',
                      '/api/customers', '/api/estimates', '/api/invoices', '/api/payments',
@@ -1217,6 +1219,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_pss_overview(tenant_id)
             if path == '/api/pss/flights/import' and method == 'POST':
                 return self.api_pss_flights_import(tenant_id, user_id)
+            if path == '/api/agency/search' and method == 'GET':
+                return self.api_agency_search(tenant_id, qs)
             if path == '/api/pss/flights' and method == 'GET':
                 return self.api_pss_flights(tenant_id, 'GET')
             if path == '/api/pss/flights' and method == 'POST':
@@ -7162,10 +7166,16 @@ class Handler(BaseHTTPRequestHandler):
             f['ndc'] = {'enabled': capabilities['ndc'], 'offer': f"NDC-{f.get('flight_no')}" if capabilities['ndc'] else ''}
         return catalog, capabilities
 
-    def api_portal_search(self, qs):
-        tenant = self._portal_tenant((qs.get('tenant') or [''])[0])
-        if not tenant:
-            return self._json({'error': 'Unknown airline portal'}, 404)
+    def api_portal_search(self, qs, forced_tenant_id=None):
+        if forced_tenant_id:
+            with db() as conn:
+                tenant = q(conn, "SELECT id,code,name FROM tenants WHERE id=?", (forced_tenant_id,), one=True)
+            if not tenant:
+                return self._json({'error': 'Unknown airline portal'}, 404)
+        else:
+            tenant = self._portal_tenant((qs.get('tenant') or [''])[0])
+            if not tenant:
+                return self._json({'error': 'Unknown airline portal'}, 404)
         def val(key, default=''):
             return (qs.get(key) or [default])[0].strip()
         trip = val('trip_type', 'oneway').lower()
@@ -7214,8 +7224,10 @@ class Handler(BaseHTTPRequestHandler):
                                           'total': adults + children + infants},
                            'segments': seg_results, 'outbound': seg_results[0] if seg_results else [],
                            'return': seg_results[1] if len(seg_results) > 1 else [],
-                           'ancillaries': catalog, 'capabilities': capabilities})
+                            'ancillaries': catalog, 'capabilities': capabilities})
 
+    def api_agency_search(self, tenant_id, qs):
+        return self.api_portal_search(qs, forced_tenant_id=tenant_id)
 
     def _agency_offer(self, conn, token):
         return q(conn, """SELECT o.*, a.name agency_name, a.code agency_code, a.commission_rate,
@@ -7531,6 +7543,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_agency_offer_book(self, token):
         data = read_json(self)
+        name = (data.get('passenger_name') or '').strip()
+        if not name:
+            return self._json({'error': 'passenger_name required'}, 400)
         with db() as conn:
             offer = self._agency_offer(conn, token)
             if not offer:
@@ -7539,12 +7554,11 @@ class Handler(BaseHTTPRequestHandler):
                                    (now_iso(), offer['id'], offer['tenant_id']))
             if claimed.rowcount < 1:
                 return self._json({'error': 'No e-tickets left on this direct offer'}, 400)
+            agency_id = self._oid(offer.get('agency_id'))
+            currency = (offer.get('currency') or 'USD').upper()
             if offer.get('flight_id'):
                 conn.execute("UPDATE pss_flights SET available_seats=MAX(0,available_seats-1), updated_at=? WHERE id=? AND tenant_id=? AND available_seats>0",
                              (now_iso(), offer['flight_id'], offer['tenant_id']))
-            name = (data.get('passenger_name') or '').strip()
-            if not name:
-                return self._json({'error': 'passenger_name required'}, 400)
             fare = float(offer.get('fare_amount') or 0)
             taxes = float(offer.get('taxes') or 0)
             pnr = os.urandom(3).hex().upper()
@@ -7557,11 +7571,11 @@ class Handler(BaseHTTPRequestHandler):
             vals = [offer['tenant_id'], pnr, pnr, offer.get('flight_id'), name,
                     data.get('passenger_type') or 'ADT', data.get('doc_no'), data.get('email'), data.get('phone'),
                     channel['id'] if channel else None, offer.get('origin'), 'Y', fare, taxes, fare + taxes,
-                    offer.get('currency') or 'USD', 'unissued', 'pending', 'confirmed',
-                    offer['agency_id'], offer['id'], 'agency_direct', trace_id, now_iso(), now_iso()]
+                    currency, 'unissued', 'pending', 'confirmed',
+                    agency_id, offer['id'], 'agency_direct', trace_id, now_iso(), now_iso()]
             conn.execute("INSERT INTO pss_bookings(" + ','.join(cols) + ") VALUES (" + ','.join(['?'] * len(cols)) + ")", vals)
             bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
-            self._seed_tax_lines(conn, offer['tenant_id'], bid, {'taxes': taxes, 'currency': offer.get('currency') or 'USD'})
+            self._seed_tax_lines(conn, offer['tenant_id'], bid, {'taxes': taxes, 'currency': currency})
             ticket = self._pss_next_ticket(conn, offer['tenant_id'], channel['id'] if channel else None, offer.get('origin'),
                                            agency_id=agency_id, strict_agency=bool(agency_id))
             if not ticket:
@@ -7569,13 +7583,33 @@ class Handler(BaseHTTPRequestHandler):
                 if pool:
                     start = int(pool.get('next_serial') or pool.get('start_serial'))
                     end = min(start + 9, int(pool.get('end_serial')))
-                    alloc_sql = "INSERT INTO pss_stock_allocations(tenant_id,allocation_no,pool_id,channel_id,airport_code,quantity,start_serial,end_serial,next_serial,allocated_to,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'active',?,?)"
+                    qty = end - start + 1
+                    unit_price = fare
+                    wallet_tx_id = None
+                    agency = q(conn, "SELECT id,name FROM pss_agencies WHERE id=? AND tenant_id=?", (agency_id, offer['tenant_id']), one=True)
+                    if agency and unit_price > 0:
+                        wallet = self._ensure_agency_wallet(conn, offer['tenant_id'], agency_id, currency)
+                        balance = float((wallet or {}).get('balance') or 0)
+                        if balance >= unit_price:
+                            after = round(balance - unit_price, 2)
+                            ts = now_iso()
+                            tx = conn.execute("""INSERT INTO pss_wallet_transactions
+                                (tenant_id,agency_id,wallet_id,tx_no,tx_type,direction,amount,currency,balance_before,balance_after,reference,gateway_ref,status,method,notes,created_by,created_at,updated_at)
+                                VALUES (?,?,?,?,'stock_allocation','debit',?,?,?,?,?,?,'captured','wallet',?,?,?,?)""",
+                                (offer['tenant_id'], agency_id, wallet['id'], self._psn('WTX'), unit_price, currency, balance, after,
+                                 offer.get('offer_no'), None, f"Direct offer {offer.get('offer_no')}", None, ts, ts))
+                            wallet_tx_id = int(tx.lastrowid)
+                            conn.execute("UPDATE pss_agency_wallets SET balance=?, updated_at=? WHERE id=?", (after, ts, wallet['id']))
+                    alloc_sql = """INSERT INTO pss_stock_allocations
+                        (tenant_id,allocation_no,pool_id,channel_id,airport_code,quantity,start_serial,end_serial,next_serial,allocated_to,agency_id,unit_price,total_amount,currency,wallet_tx_id,status,created_at,updated_at)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'active',?,?)"""
                     conn.execute(alloc_sql, (offer['tenant_id'], self._psn('AL'), pool['id'], channel['id'] if channel else None,
-                                             offer.get('origin'), end - start + 1, start, end, start,
-                                             'Agency auto-allocation', now_iso(), now_iso()))
+                                             offer.get('origin'), qty, start, end, start,
+                                             (agency or {}).get('name') or 'Agency auto-allocation', agency_id,
+                                             unit_price, round(unit_price * qty, 2), currency, wallet_tx_id, now_iso(), now_iso()))
                     conn.execute("UPDATE pss_stock_pools SET next_serial=?, updated_at=? WHERE id=?", (end + 1, now_iso(), pool['id']))
-            ticket = self._pss_next_ticket(conn, offer['tenant_id'], channel['id'] if channel else None, offer.get('origin'),
-                                           agency_id=agency_id, strict_agency=bool(agency_id))
+                ticket = self._pss_next_ticket(conn, offer['tenant_id'], channel['id'] if channel else None, offer.get('origin'),
+                                               agency_id=agency_id, strict_agency=bool(agency_id))
             if ticket:
                 conn.execute("UPDATE pss_bookings SET ticket_number=?, ticket_status='issued', updated_at=? WHERE id=?", (ticket, now_iso(), bid))
             self._trace(conn, offer['tenant_id'], 'agency_direct', 'pss_booking', bid, 'booking_created',
@@ -7586,7 +7620,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         return self._json({'ok': True, 'booking_id': bid, 'pnr': pnr, 'trip_pnr': pnr,
                            'ticket_number': ticket, 'trace_id': trace_id, 'source': 'agency_direct',
-                           'payment_status': 'pending', 'total_amount': fare + taxes, 'currency': offer.get('currency') or 'USD'})
+                           'payment_status': 'pending', 'total_amount': fare + taxes, 'currency': currency})
 
     def api_agency_offer_bookings(self, token):
         with db() as conn:
