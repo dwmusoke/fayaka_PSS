@@ -58,6 +58,11 @@ async function genericStatusAction(name, path, id, status, el){
     if(el) renderList(name, el);
   }catch(err){ toast(err.message,'error'); }
 }
+const SYSTEM_FIELDS = new Set(['id','tenant_id','created_at','updated_at','created_by','updated_by','last_viewed_at','views','token']);
+const PRIMARY_FIELDS = ['name','full_name','display_name','title','subject','pnr','ticket_number','invoice_no','payment_no','booking_no','order_no','sale_no','ref','code','status','email','phone','amount','total','balance','currency'];
+async function getBranding(){ if(state.branding) return state.branding; try{ const b=await api('/api/branding'); state.branding=b.branding||b||{}; }catch(e){ state.branding={}; } return state.branding; }
+function buildDetailHeader(b){ const logo = b.logo_data ? `<img src="${esc(b.logo_data)}" class="detail-brand-logo" alt="logo">` : `<div class="detail-brand-mark">${esc((b.logo_text||(b.company_name||'FA')).slice(0,2).toUpperCase())}</div>`; const addr = [b.address||b.location, b.phone, b.email, b.website].filter(Boolean).join(' · '); return `<div class="detail-brand-head"><div class="detail-brand-left">${logo}<div class="detail-brand-text"><div class="detail-brand-company">${esc(b.company_name||b.tenant_name||'Fayaka Airways')}</div><div class="detail-brand-legal">${esc(b.legal_name||'')}</div><div class="detail-brand-addr">${esc(addr)}</div></div></div><div class="detail-brand-right"><div class="detail-brand-doc">Record detail</div><div class="detail-brand-muted">Premium travel record</div></div></div>`; }
+async function showDetailModal(title, row){ const b = await getBranding(); const primary=[],rest=[],system=[]; for(const [k,v] of Object.entries(row||{})){ if(SYSTEM_FIELDS.has(k)) system.push([k,v]); else if(PRIMARY_FIELDS.includes(k)) primary.push([k,v]); else rest.push([k,v]); } const order=[...primary,...rest,...system]; const body=order.map(([k,v])=>{ const cls=SYSTEM_FIELDS.has(k)?'detail-v muted':'detail-v'; return `<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="${cls}">${cellFor(k, isJsonValue(v)?prettyJson(v):v)}</div></div>`; }).join(''); const html=`<div class="detail-brand-card">${buildDetailHeader(b)}<div class="detail-body"><div class="detail-grid">${body}</div></div></div>`; showModal(title, html); const card=$('#modal .modal-card'); if(card) card.classList.add('detail-modal-card'); }
 function badgeForTicket(st){
   if(st==='ticketed') return '<span class="badge good">ticketed</span>';
   if(st==='ticketing_pending') return '<span class="badge warn">pending</span>';
@@ -911,7 +916,7 @@ async function renderList(name, el, pageArg){
       const row = rows.find(x=>String(x[idKey])===String(btn.getAttribute('data-id')));
       if(!row) return;
       if(name==='shares'){ window.open(row.url||('/share/'+row.token),'_blank'); return; }
-      showModal(meta[0]+' detail', `<div class="detail-grid">${Object.entries(row).map(([k,v])=>`<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="detail-v">${cellFor(k, isJsonValue(v)?prettyJson(v):v)}</div></div>`).join('')}</div>`);
+      showDetailModal(meta[0]+' detail', row);
     };
   });
   el.querySelectorAll('[data-action="copy"]').forEach(btn=>{
@@ -927,7 +932,7 @@ async function renderList(name, el, pageArg){
       const id = btn.getAttribute('data-id');
       try{
         const row = await fetchRowDetail(path, id, rows.find(x=>String(x[idKey])===String(id)) || {}, idKey, d);
-        showModal(meta[0]+' detail', `<div class="detail-grid">${Object.entries(row).map(([k,v])=>`<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="detail-v">${cellFor(k,v)}</div></div>`).join('')}</div>`);
+        showDetailModal(meta[0]+' detail', row);
       }catch(err){ toast(err.message,'error'); }
     };
   });
@@ -961,14 +966,14 @@ async function renderList(name, el, pageArg){
       const id = btn.getAttribute('data-id');
       const row = rows.find(x=>String(x[idKey])===String(id)) || {id};
       if(itemAction==='view'){
-        try{ const detail = await fetchRowDetail(path, id, row, idKey, d); showModal(meta[0]+' detail', `<div class="detail-grid">${Object.entries(detail).map(([k,v])=>`<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="detail-v">${cellFor(k,v)}</div></div>`).join('')}</div>`); }catch(err){ toast(err.message,'error'); }
+        try{ const detail = await fetchRowDetail(path, id, row, idKey, d); showDetailModal(meta[0]+' detail', detail); }catch(err){ toast(err.message,'error'); }
         return;
       }
       if(itemAction==='edit'){ (name==='shares' ? openShareEdit(id) : openEdit(id)); return; }
       if(itemAction==='delete'){ el.querySelector(`[data-action="delete"][data-id="${CSS.escape(id)}"]`)?.click(); return; }
       if(itemAction==='share'){ shareFromAction(name, row, d.share_base||''); return; }
       if(itemAction==='copy'){ const url=location.origin+(row.url||('/share/'+row.token)); try{ await navigator.clipboard.writeText(url); toast('Share link copied'); }catch(e){ window.prompt('Copy share link', url); } return; }
-      if(itemAction==='open'){ if(name==='shares'){ window.open(row.url||('/share/'+row.token),'_blank'); } else showModal(meta[0]+' detail', `<div class="detail-grid">${Object.entries(row).map(([k,v])=>`<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="detail-v">${cellFor(k, isJsonValue(v)?prettyJson(v):v)}</div></div>`).join('')}</div>`); return; }
+      if(itemAction==='open'){ if(name==='shares'){ window.open(row.url||('/share/'+row.token),'_blank'); } else showDetailModal(meta[0]+' detail', row); return; }
       if(itemAction==='duplicate'){ el.querySelector(`[data-action="duplicate"][data-id="${CSS.escape(id)}"]`)?.click(); return; }
       if(itemAction==='ticket'){ el.querySelector(`[data-action="ticket"][data-id="${CSS.escape(id)}"]`)?.click(); return; }
       if(['pdf','receipt','statement','boardingpass','itinerary','voucher','booking-confirmation','credit-note','quotation','journeypass'].includes(itemAction) || btn.getAttribute('data-pdf')){ const pdf = btn.getAttribute('data-pdf')||itemAction; openPdfViewer(`/api/documents/pdf/${pdf}/${encodeURIComponent(id)}`, row.ref||row.title||pdf.replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase())); return; }
@@ -1040,7 +1045,7 @@ async function renderList(name, el, pageArg){
       const view = tr.getAttribute('data-view') || name;
       try{
         const row = await fetchRowDetail(p, id, rows.find(x=>String(x[idKey])===String(id)) || {}, idKey, d);
-        showModal(view+' detail', `<div class="detail-grid">${Object.entries(row).map(([k,v])=>`<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="detail-v">${cellFor(k,v)}</div></div>`).join('')}</div>`);
+        showDetailModal(view+' detail', row);
       }catch(err){ toast(err.message||String(err),'error'); }
     });
   }

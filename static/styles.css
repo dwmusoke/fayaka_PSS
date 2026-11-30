@@ -557,6 +557,21 @@ html[data-theme="dark"] .profile-avatar { color: #08111f; }
 .detail-row:last-child { border-bottom: 0; }
 .detail-k { color: #64748b; font-size: 12px; font-weight: 700; }
 .detail-v { font-size: 13px; color: #334155; word-break: break-word; }
+.detail-brand-card { border: 0; }
+.detail-brand-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid #e2e8f0; background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%); border-radius: 16px 16px 0 0; }
+.detail-brand-left { display: flex; align-items: center; gap: 12px; flex: 1; }
+.detail-brand-logo { width: 48px; height: 48px; border-radius: 10px; object-fit: contain; background: #fff; border: 1px solid #e2e8f0; padding: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+.detail-brand-mark { width: 48px; height: 48px; border-radius: 10px; background: linear-gradient(135deg, #206090 0%, #1d4ed8 100%); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.detail-brand-text { display: flex; flex-direction: column; gap: 2px; }
+.detail-brand-company { font-weight: 800; font-size: 16px; color: #0f172a; letter-spacing: .2px; }
+.detail-brand-legal { font-size: 11px; color: #64748b; font-weight: 600; }
+.detail-brand-addr { font-size: 10.5px; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
+.detail-brand-right { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; margin-left: auto; }
+.detail-brand-doc { font-weight: 700; font-size: 14px; color: #0f172a; white-space: nowrap; }
+.detail-brand-muted { font-size: 10px; color: #64748b; text-transform: uppercase; letter-spacing: .6px; }
+.detail-body { padding: 16px 20px 20px; max-height: 60vh; overflow-y: auto; }
+.modal-card.detail-modal-card { width: min(900px, 96vw); max-height: 90vh; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.modal-card.detail-modal-card .modal-head { padding: 16px 20px; margin: 0; flex: 0 0 auto; border-bottom: 1px solid var(--line); }
 
 
 /* Clickable ID / primary-key cells in lists */
