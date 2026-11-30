@@ -1164,6 +1164,67 @@ CREATE TABLE IF NOT EXISTS vouchers (
   updated_at TEXT NOT NULL,
   UNIQUE(tenant_id, voucher_no)
 );
+CREATE TABLE IF NOT EXISTS fare_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  rule_name TEXT NOT NULL,
+  rule_type TEXT DEFAULT 'adjustment',
+  condition TEXT DEFAULT '',
+  value REAL DEFAULT 0,
+  cabin TEXT DEFAULT 'ALL',
+  pos TEXT DEFAULT 'ALL',
+  operator TEXT DEFAULT '>=',
+  threshold REAL DEFAULT 0,
+  days TEXT,
+  multiplier REAL DEFAULT 1,
+  priority INTEGER DEFAULT 100,
+  status TEXT DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS loyalty_members (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  member_no TEXT NOT NULL,
+  customer_id INTEGER,
+  full_name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT,
+  tier TEXT DEFAULT 'member',
+  points_balance INTEGER DEFAULT 0,
+  lifetime_points INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'active',
+  joined_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, member_no)
+);
+CREATE TABLE IF NOT EXISTS loyalty_transactions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  member_id INTEGER NOT NULL,
+  tx_type TEXT NOT NULL,
+  points INTEGER NOT NULL,
+  description TEXT,
+  reference TEXT,
+  booking_id INTEGER,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS loyalty_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tenant_id INTEGER NOT NULL,
+  rule_name TEXT NOT NULL,
+  rule_type TEXT DEFAULT 'accrual',
+  tier TEXT DEFAULT 'member',
+  min_spend REAL DEFAULT 0,
+  points_per_currency REAL DEFAULT 1,
+  redemption_rate REAL DEFAULT 0.01,
+  priority INTEGER DEFAULT 100,
+  status TEXT DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS coupons (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   tenant_id INTEGER NOT NULL,
@@ -2660,6 +2721,7 @@ def seed_setup(conn):
             ('amadeus_air','Amadeus AIR Import','import','{"folder":"G:/My Drive/Amadeus","pattern":"*.AIR"}'),
             ('gds','GDS Interface','import','{"provider":"amadeus","mode":"scheduled"}'),
             ('smtp','SMTP Mail','mail','{"host":"","port":587,"username":"","from_email":""}'),
+            ('sms','SMS Gateway','notification','{"endpoint":"","api_key":""}'),
             ('accounting','Accounting Export','accounting','{"target":"sage","format":"json"}'),
             ('eticket_forwarding','E-ticket Forwarding','mail','{"forward_to":"","filter":"ticketed"}')
         ]:

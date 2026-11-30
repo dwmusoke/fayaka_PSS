@@ -1049,6 +1049,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_report_export(tenant_id, qs, user_id)
             if path == '/api/loyalty/report' and method == 'GET':
                 return self.api_loyalty_report(tenant_id)
+            # Amadeus API
+            if path == '/api/amadeus/status' and method == 'GET':
+                return self.api_amadeus_status(tenant_id)
+            if path == '/api/amadeus/search' and method == 'GET':
+                return self.api_amadeus_search(tenant_id, qs)
+            if path == '/api/amadeus/config' and method == 'POST':
+                return self.api_amadeus_config(tenant_id)
+            # Fare engine
+            if path == '/api/fares/quote' and method == 'GET':
+                return self.api_fare_quote(tenant_id, qs)
+            if path == '/api/fares/rules' and method == 'GET':
+                return self.api_fare_rules(tenant_id)
+            if path == '/api/fares/seed' and method == 'POST':
+                return self.api_fare_seed(tenant_id)
+            # Loyalty engine
+            if path == '/api/loyalty/members' and method == 'GET':
+                return self.api_loyalty_members(tenant_id, qs)
+            if path == '/api/loyalty/members' and method == 'POST':
+                return self.api_loyalty_member_create(tenant_id)
+            if path.startswith('/api/loyalty/members/') and path.endswith('/summary') and method == 'GET':
+                return self.api_loyalty_member_summary(tenant_id, path.strip('/').split('/')[3])
+            if path.startswith('/api/loyalty/members/') and path.endswith('/redeem') and method == 'POST':
+                return self.api_loyalty_redeem(tenant_id, path.strip('/').split('/')[3])
+            if path == '/api/loyalty/rules' and method == 'GET':
+                return self.api_loyalty_rules(tenant_id)
+            if path == '/api/loyalty/rules' and method == 'POST':
+                return self.api_loyalty_rule_create(tenant_id)
+            if path == '/api/loyalty/seed' and method == 'POST':
+                return self.api_loyalty_seed(tenant_id)
             if path == '/api/pss/partner-reports' and method == 'GET':
                 return self.api_partner_reports(tenant_id)
             if path == '/api/developer/api-keys' and method == 'GET':
@@ -7226,6 +7255,13 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception as exc:
                         sync_errors += 1
                         self._log_exception(exc)
+                    try:
+                        import loyalty as _loyalty
+                        _first = q(conn, "SELECT * FROM pss_bookings WHERE id=?", (booking_ids[0],), one=True)
+                        if _first:
+                            _loyalty.accrue_for_booking(conn, tenant['id'], _first, total)
+                    except Exception:
+                        pass
                 conn.execute("RELEASE portal_book")
             except Exception as exc:
                 self._log_exception(exc)
@@ -8439,6 +8475,11 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("""INSERT INTO notifications(tenant_id,user_id,notification_type,title,message,entity_type,entity_id,is_read,created_at)
                                 VALUES (?,?,?,?,?,?,?,?,?)""",
                              (tenant_id, user_id, 'warning', title, msg, 'pss_booking', row.get('booking_id') or row['id'], 0, now_iso()))
+                try:
+                    import notifications as _notify
+                    _notify.deliver_best_effort(conn, tenant_id, row.get('contact_email'), row.get('contact_phone'), title, msg)
+                except Exception:
+                    pass
                 conn.execute("UPDATE pss_travel_documents SET reminder_sent_at=? WHERE id=? AND tenant_id=?", (now_iso(), row['id'], tenant_id))
                 created += 1
         return self._json({'ok': True, 'created': created})
@@ -9150,9 +9191,16 @@ class PartnerAPIHandler(Handler):
             channel = 'email' if booking.get('contact_email') else ('sms' if booking.get('contact_phone') else 'log')
             recipient = booking.get('contact_email') or booking.get('contact_phone') or booking.get('pnr')
             body = f"Your flight was rebooked to {new_flight.get('flight_no')} on {new_flight.get('flight_date')} at {new_flight.get('dep_time') or 'TBC'}. PNR {booking.get('pnr')}."
-            conn.execute("""INSERT INTO pss_notifications_sent(tenant_id,channel,recipient,subject,body,status,created_at)
-                            VALUES (?,?,?,?,?,'logged',?)""",
-                         (tenant_id, channel, recipient, 'Flight rebooking confirmation', body, now_iso()))
+            try:
+                import notifications as _notify
+                _ok, _status, _err = _notify.deliver_best_effort(
+                    conn, tenant_id, booking.get('contact_email'), booking.get('contact_phone'),
+                    'Flight rebooking confirmation', body)
+                channel = _status
+            except Exception as _ne:
+                conn.execute("""INSERT INTO pss_notifications_sent(tenant_id,channel,recipient,subject,body,status,created_at)
+                                VALUES (?,?,?,?,?,'logged',?)""",
+                             (tenant_id, channel, recipient, 'Flight rebooking confirmation', body, now_iso()))
             conn.execute("UPDATE pss_rebookings SET notify_sent=1 WHERE id=?", (rebooking_id,))
             self._trace(conn, tenant_id, 'disruption', 'booking', booking.get('pnr'), 'rebooked', actor=user_id,
                         detail=json.dumps({'old_flight_id': old_flight_id, 'new_flight_id': new_flight_id, 'waiver': bool(waiver)}), handler=self)
@@ -9161,6 +9209,167 @@ class PartnerAPIHandler(Handler):
                                                           'booking_id': booking_id, 'new_flight': new_flight_data}, booking.get('pnr'))
         return self._json({'ok': True, 'rebooking_id': rebooking_id, 'pnr': booking.get('pnr'),
                            'new_flight': new_flight_data, 'notification': {'channel': channel, 'recipient': recipient}})
+
+    def api_amadeus_status(self, tenant_id):
+        import amadeus_client as _am
+        with db() as conn:
+            configured = _am.is_configured(conn, tenant_id)
+            cfg = _am._config(conn, tenant_id)
+        return self._json({'configured': configured,
+                           'environment': cfg.get('environment') or 'test',
+                           'status': cfg.get('_status') or 'disconnected'})
+
+    def api_amadeus_search(self, tenant_id, qs):
+        import amadeus_client as _am
+        origin = (qs.get('origin') or [''])[0].strip().upper()
+        destination = (qs.get('destination') or [''])[0].strip().upper()
+        dep = (qs.get('date') or [''])[0]
+        ret = (qs.get('return_date') or [''])[0] or None
+        adults = int((qs.get('adults') or ['1'])[0] or 1)
+        cabin = (qs.get('cabin') or [''])[0] or None
+        if not origin or not destination or not dep:
+            return self._json({'error': 'origin, destination and date required'}, 400)
+        with db() as conn:
+            data, err = _am.search_flights(conn, tenant_id, origin, destination, dep, adults, ret, cabin)
+        if err:
+            return self._json({'error': err, 'offers': []}, 400)
+        offers = (data or {}).get('data', [])
+        return self._json({'offers': offers, 'count': len(offers), 'dictionaries': (data or {}).get('dictionaries', {})})
+
+    def api_amadeus_config(self, tenant_id):
+        data = read_json(self)
+        cfg = {}
+        for key in ('client_id', 'client_secret', 'environment', 'redirect_url'):
+            if key in data:
+                cfg[key] = data[key]
+        with db() as conn:
+            row = q(conn, "SELECT config_json FROM integrations WHERE tenant_id=? AND provider='amadeus_api' LIMIT 1", (tenant_id,), one=True)
+            if row:
+                old = row.get('config_json') or {}
+                old = json.loads(old) if isinstance(old, str) else dict(old)
+                old.update(cfg)
+                cfg = old
+                conn.execute("UPDATE integrations SET config_json=?,status=?,updated_at=? WHERE tenant_id=? AND provider='amadeus_api'",
+                             (json.dumps(cfg), 'connected' if cfg.get('client_id') and cfg.get('client_secret') else 'disconnected', now_iso(), tenant_id))
+            else:
+                conn.execute("""INSERT INTO integrations(tenant_id,provider,name,integration_type,config_json,status,created_at,updated_at)
+                                VALUES (?,?,?,?,?,?,?,?)""",
+                             (tenant_id, 'amadeus_api', 'Amadeus Self-Service API', 'gds',
+                              json.dumps(cfg), 'connected' if cfg.get('client_id') and cfg.get('client_secret') else 'disconnected',
+                              now_iso(), now_iso()))
+        import amadeus_client as _am
+        _am._TOKEN_CACHE.pop((tenant_id, cfg.get('environment') or 'test'), None)
+        return self._json({'ok': True, 'configured': bool(cfg.get('client_id') and cfg.get('client_secret'))})
+
+    def api_fare_quote(self, tenant_id, qs):
+        from fare_engine import compute_fare
+        fid = self._oid((qs.get('flight_id') or [''])[0])
+        cabin = (qs.get('cabin') or ['Y'])[0].upper()
+        pos = (qs.get('pos') or ['WEB'])[0].upper()
+        fdate = (qs.get('date') or [''])[0] or None
+        with db() as conn:
+            flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (fid, tenant_id), one=True) if fid else None
+            if not flight:
+                return self._json({'error': 'Flight not found'}, 404)
+            quote = compute_fare(conn, tenant_id, flight, cabin, pos, fdate)
+        return self._json(quote)
+
+    def api_fare_rules(self, tenant_id):
+        with db() as conn:
+            rows = q(conn, "SELECT * FROM fare_rules WHERE tenant_id=? ORDER BY priority, id", (tenant_id,))
+        return self._json({'rules': rows})
+
+    def api_fare_seed(self, tenant_id):
+        from fare_engine import seed_rules
+        with db() as conn:
+            n = seed_rules(conn, tenant_id)
+        return self._json({'ok': True, 'seeded': n})
+
+    def api_loyalty_members(self, tenant_id, qs):
+        with db() as conn:
+            search = (qs.get('search') or [''])[0].strip()
+            sql = "SELECT * FROM loyalty_members WHERE tenant_id=?"
+            args = [tenant_id]
+            if search:
+                sql += " AND (full_name LIKE ? OR member_no LIKE ? OR email LIKE ?)"
+                like = f"%{search}%"
+                args += [like, like, like]
+            sql += " ORDER BY id DESC LIMIT 300"
+            rows = q(conn, sql, args)
+        return self._json({'members': rows})
+
+    def api_loyalty_member_create(self, tenant_id):
+        data = read_json(self)
+        name = (data.get('full_name') or '').strip()
+        if not name:
+            return self._json({'error': 'full_name required'}, 400)
+        with db() as conn:
+            n = q(conn, "SELECT COUNT(*) c FROM loyalty_members WHERE tenant_id=?", (tenant_id,), one=True)['c'] + 1
+            member_no = (data.get('member_no') or f"LM-{tenant_id:03d}-{n:05d}").upper()
+            ts = now_iso()
+            try:
+                conn.execute("""INSERT INTO loyalty_members(tenant_id,member_no,customer_id,full_name,email,phone,tier,points_balance,lifetime_points,status,joined_at,created_at,updated_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                             (tenant_id, member_no, self._oid(data.get('customer_id')) or None, name,
+                              data.get('email'), data.get('phone'), data.get('tier') or 'member',
+                              int(data.get('points_balance') or 0), int(data.get('lifetime_points') or 0),
+                              data.get('status') or 'active', data.get('joined_at') or ts[:10], ts, ts))
+            except Exception as e:
+                return self._json({'error': f'Member number already exists or invalid data: {e}'}, 400)
+            mid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+        return self._json({'ok': True, 'member_id': mid, 'member_no': member_no})
+
+    def api_loyalty_member_summary(self, tenant_id, mid):
+        from loyalty import member_summary
+        with db() as conn:
+            s = member_summary(conn, tenant_id, self._oid(mid))
+        return self._json(s) if s else self._json({'error': 'Member not found'}, 404)
+
+    def api_loyalty_redeem(self, tenant_id, mid):
+        from loyalty import redeem
+        data = read_json(self)
+        with db() as conn:
+            ok, msg, balance = redeem(conn, tenant_id, self._oid(mid), int(data.get('points') or 0),
+                                      data.get('description') or 'Redemption')
+        return self._json({'ok': ok, 'message': msg, 'balance': balance}, 200 if ok else 400)
+
+    def api_loyalty_rules(self, tenant_id):
+        with db() as conn:
+            rows = q(conn, "SELECT * FROM loyalty_rules WHERE tenant_id=? ORDER BY priority, id", (tenant_id,))
+        return self._json({'rules': rows})
+
+    def api_loyalty_rule_create(self, tenant_id):
+        data = read_json(self)
+        name = (data.get('rule_name') or '').strip()
+        if not name:
+            return self._json({'error': 'rule_name required'}, 400)
+        with db() as conn:
+            ts = now_iso()
+            conn.execute("""INSERT INTO loyalty_rules(tenant_id,rule_name,rule_type,tier,min_spend,points_per_currency,redemption_rate,priority,status,created_at,updated_at)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                         (tenant_id, name, data.get('rule_type') or 'accrual', data.get('tier') or 'member',
+                          float(data.get('min_spend') or 0), float(data.get('points_per_currency') or 1),
+                          float(data.get('redemption_rate') or 0.01), int(data.get('priority') or 100),
+                          data.get('status') or 'active', ts, ts))
+            rid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+        return self._json({'ok': True, 'rule_id': rid})
+
+    def api_loyalty_seed(self, tenant_id):
+        defaults = [
+            ('Base accrual', 'accrual', 'member', 0, 1, 0.01, 100),
+            ('Silver tier', 'tier', 'silver', 5000, 0, 0.01, 50),
+            ('Gold tier', 'tier', 'gold', 15000, 0, 0.01, 30),
+            ('Platinum tier', 'tier', 'platinum', 40000, 0, 0.01, 10),
+            ('Standard redemption', 'redemption', 'member', 0, 0, 0.01, 100),
+        ]
+        with db() as conn:
+            ts = now_iso()
+            for name, rtype, tier, min_spend, ppc, rate, prio in defaults:
+                if not q(conn, "SELECT 1 FROM loyalty_rules WHERE tenant_id=? AND rule_name=?", (tenant_id, name), one=True):
+                    conn.execute("""INSERT INTO loyalty_rules(tenant_id,rule_name,rule_type,tier,min_spend,points_per_currency,redemption_rate,priority,status,created_at,updated_at)
+                                    VALUES (?,?,?,?,?,?,?,?,'active',?,?)""",
+                                 (tenant_id, name, rtype, tier, min_spend, ppc, rate, prio, ts, ts))
+        return self._json({'ok': True, 'seeded': len(defaults)})
 
     def api_loyalty_report(self, tenant_id):
         with db() as conn:

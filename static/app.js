@@ -2913,7 +2913,36 @@ async function render_ai_assistant(el){
         <div class="form-cols"><div><label>Flight ID</label><input id="ai-anc-fid" type="number" value="3" style="width:100%"></div><div><button class="mini-btn primary" id="ai-anc-btn" style="margin-top:20px">Recommend</button></div></div>
         <div id="ai-anc-result" class="muted small" style="margin-top:10px"></div>
       </div></div>
+      <div class="panel"><div class="panel-head"><h3>Dynamic Fare Quote</h3></div><div class="panel-body">
+        <div class="form-cols"><div><label>Flight ID</label><input id="fare-fid" type="number" value="3" style="width:100%"></div><div><label>Cabin</label><select id="fare-cabin"><option>Y</option><option>J</option><option>F</option></select></div><div><label>POS</label><input id="fare-pos" value="WEB" style="width:100%"></div><div><button class="mini-btn primary" id="fare-btn" style="margin-top:20px">Quote</button></div></div>
+        <div id="fare-result" class="muted small" style="margin-top:10px"></div>
+      </div></div>
+      <div class="panel"><div class="panel-head"><h3>Amadeus API (GDS)</h3> <span class="badge info" id="amadeus-status-badge">checking...</span></div><div class="panel-body">
+        <div class="form-cols"><div><label>Client ID</label><input id="amadeus-cid" style="width:100%"></div><div><label>Client secret</label><input id="amadeus-secret" type="password" style="width:100%"></div></div>
+        <div class="form-cols"><div><label>Environment</label><select id="amadeus-env"><option value="test">Test</option><option value="production">Production</option></select></div><div><button class="mini-btn secondary" id="amadeus-save" style="margin-top:20px">Save config</button></div></div>
+        <div class="form-cols" style="margin-top:10px"><div><label>Search origin</label><input id="amadeus-origin" value="KLA" style="width:100%"></div><div><label>Destination</label><input id="amadeus-dest" value="NBO" style="width:100%"></div><div><label>Date</label><input id="amadeus-date" type="date" value="${esc(today())}" style="width:100%"></div><div><button class="mini-btn primary" id="amadeus-search" style="margin-top:20px">Search GDS</button></div></div>
+        <div id="amadeus-result" class="muted small" style="margin-top:10px"></div>
+      </div></div>
     </div>`;
+  // fare quote
+  const fareBtn=$('#fare-btn',el); if(fareBtn) fareBtn.onclick=async()=>{
+    try{ const fid=$('#fare-fid',el).value,cabin=$('#fare-cabin',el).value,pos=$('#fare-pos',el).value;
+      const r=await api(`/api/fares/quote?flight_id=${fid}&cabin=${cabin}&pos=${encodeURIComponent(pos)}`);
+      const res=$('#fare-result',el); if(res) res.innerHTML=`<b>${esc(r.flight_no)}</b> · base ${esc(r.base_fare)} → fare <b>${esc(r.fare)}</b> + tax ${esc(r.taxes)} = <b>${esc(r.total)}</b> ${esc(r.currency)}<br>family ${esc(r.family||'-')} · load ${esc(r.load_factor)} · days ${esc(r.days_to_departure)}`;
+    }catch(e){ const res=$('#fare-result',el); if(res) res.textContent=e.message; }
+  };
+  // amadeus status + config + search
+  try{ const st=await api('/api/amadeus/status'); const badge=$('#amadeus-status-badge',el); if(badge) badge.textContent=st.configured?`connected (${st.environment})`:'not configured'; }catch(e){}
+  const amSave=$('#amadeus-save',el); if(amSave) amSave.onclick=async()=>{
+    try{ await api('/api/amadeus/config',{method:'POST',body:JSON.stringify({client_id:$('#amadeus-cid',el).value,client_secret:$('#amadeus-secret',el).value,environment:$('#amadeus-env',el).value})}); toast('Amadeus config saved'); const badge=$('#amadeus-status-badge',el); if(badge) badge.textContent='connected'; }
+    catch(e){ toast(e.message,'error'); }
+  };
+  const amSearch=$('#amadeus-search',el); if(amSearch) amSearch.onclick=async()=>{
+    try{ const o=$('#amadeus-origin',el).value,d=$('#amadeus-dest',el).value,dt=$('#amadeus-date',el).value;
+      const r=await api(`/api/amadeus/search?origin=${encodeURIComponent(o)}&destination=${encodeURIComponent(d)}&date=${encodeURIComponent(dt)}`);
+      const res=$('#amadeus-result',el); if(res) res.innerHTML=(r.offers||[]).slice(0,10).map(f=>{const seg=(f.itineraries?.[0]?.segments||[])[0]||{}; const price=f.price?.total||'-'; const cur=f.price?.currency||''; return `<div class="doc-hub-row">${esc(seg.departure?.iataCode||o)} → ${esc(seg.arrival?.iataCode||d)} · ${esc(seg.departure?.at||'')} · ${esc(price)} ${esc(cur)}</div>`;}).join('')||'<div class="muted">No external offers</div>';
+    }catch(e){ const res=$('#amadeus-result',el); if(res) res.textContent=e.message; }
+  };
   const nlBtn = $('#ai-nl-btn', el);
   if(nlBtn) nlBtn.onclick = async () => {
     const q = $('#ai-nl-q', el).value;
@@ -3140,12 +3169,33 @@ async function render_agency_profile(el){
   };
 }
 async function render_loyalty(el){
-  const d = await api('/api/loyalty/report');
-  const k = d.kpis||{};
-  const cols = ['loyalty_id','customer','type','email','coupons','refunded','spend'];
-  el.innerHTML = pageHead('Loyalty Reporting','Frequent traveler IDs, coupon activity and customer value','')
-    + `<div class="kpi-grid">${kpi('Members',fmt(k.members||0),'users')}${kpi('Coupons',fmt(k.coupons||0),'file')}${kpi('Coupon value',money(k.coupon_value||0),'finance')}${kpi('Customer spend',money(k.spend||0),'chart')}</div>`
-    + panel('Loyalty members', table(d.rows||[],cols,(r,c)=>['spend','coupon_value','refunded'].includes(c)?money(r[c]):esc(r[c])));
+  const [rep, membersData, rulesData] = await Promise.all([
+    api('/api/loyalty/report'), api('/api/loyalty/members'), api('/api/loyalty/rules')
+  ]);
+  const k = rep.kpis||{};
+  const members = membersData.members||[];
+  const rules = rulesData.rules||[];
+  const memberRows = members.map(m=>({...m, tierBadge:`<span class="badge ${m.tier==='platinum'?'info':m.tier==='gold'?'good':'info'}">${esc(m.tier||'member')}</span>`, actions:`<button class="mini-btn secondary loyalty-summary" data-id="${esc(m.id)}">History</button> <button class="mini-btn loyalty-redeem" data-id="${esc(m.id)}">Redeem</button>`}));
+  el.innerHTML = pageHead('Loyalty & Rewards','Members, points accrual, tiers and redemption','<button class="mini-btn primary" id="loyalty-new">+ Add member</button>')
+    + `<div class="kpi-grid">${kpi('Members',fmt(members.length||k.members||0),'users')}${kpi('Coupons',fmt(k.coupons||0),'file')}${kpi('Coupon value',money(k.coupon_value||0),'finance')}${kpi('Customer spend',money(k.spend||0),'chart')}</div>`
+    + panel('Loyalty members', table(memberRows,['member_no','full_name','email','tierBadge','points_balance','lifetime_points','actions'],(r,c)=>c==='tierBadge'?r[c]:(c==='actions'?r[c]:esc(r[c]))))
+    + panel('Program rules', table(rules,['id','rule_name','rule_type','tier','min_spend','points_per_currency','redemption_rate','priority','status'],(r,c)=>esc(r[c])), '', 'Accrual, tier thresholds and redemption rates');
+  const newBtn=$('#loyalty-new',el); if(newBtn) newBtn.onclick=()=>{
+    showModal('Add loyalty member', `<form id="f-loyalty-new" class="form-grid">
+      <div class="form-cols"><div><label>Full name *</label><input name="full_name" required></div><div><label>Email</label><input name="email" type="email"></div></div>
+      <div class="form-cols"><div><label>Phone</label><input name="phone"></div><div><label>Member no (optional)</label><input name="member_no"></div></div>
+      <div class="form-actions"><button type="submit" class="primary">Add member</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div><div id="f-loyalty-msg" class="small"></div></form>`);
+    const f=$('#f-loyalty-new'); if(f) f.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/loyalty/members',{method:'POST',body:JSON.stringify(readFormData(f))}); hideModal(); toast('Member added'); render_loyalty(el); }catch(e){ const m=$('#f-loyalty-msg'); if(m){m.textContent=e.message;m.className='small error';} } };
+  };
+  $$('.loyalty-summary',el).forEach(b=>b.onclick=async()=>{
+    try{ const s=await api('/api/loyalty/members/'+b.getAttribute('data-id')+'/summary');
+      showModal('Member history', `<div class="panel"><div class="panel-body"><p><b>${esc(s.member.full_name)}</b> · ${esc(s.member.tier)} · ${esc(s.member.points_balance)} pts</p>${table(s.transactions||[],['tx_type','points','description','created_at'],(r,c)=>esc(r[c]))}</div></div>`);
+    }catch(e){ toast(e.message,'error'); }
+  });
+  $$('.loyalty-redeem',el).forEach(b=>b.onclick=()=>{
+    showModal('Redeem points', `<form id="f-redeem" class="form-grid"><div><label>Points to redeem</label><input name="points" type="number" min="1" required></div><div><label>Description</label><input name="description" value="Redemption"></div><div class="form-actions"><button type="submit" class="primary">Redeem</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div><div id="f-redeem-msg" class="small"></div></form>`);
+    const f=$('#f-redeem'); if(f) f.onsubmit=async ev=>{ ev.preventDefault(); try{ const r=await api('/api/loyalty/members/'+b.getAttribute('data-id')+'/redeem',{method:'POST',body:JSON.stringify(readFormData(f))}); hideModal(); toast(r.message||'Redeemed'); render_loyalty(el); }catch(e){ const m=$('#f-redeem-msg'); if(m){m.textContent=e.message;m.className='small error';} } };
+  });
 }
 async function render_partner_reports(el){
   const d = await api('/api/pss/partner-reports');
