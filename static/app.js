@@ -98,7 +98,7 @@ async function render_documents(el){
     const clr=$('#doc-search-clear',el); if(clr) clr.onclick=()=>{ search=''; doRender(); };
     $$('[data-action="view-doc"]',el).forEach(b=>b.onclick=()=>openPdfViewer(`/api/documents/${b.getAttribute('data-id')}/download`, b.getAttribute('data-title')||'Document'));
     $$('[data-action="download-doc"]',el).forEach(b=>b.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/documents/${b.getAttribute('data-id')}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); });
-    el.querySelectorAll('[data-action="new-record"]').forEach(btn=>btn.onclick=()=>{ const schema=(cfgFor('documents').fields||[]); if(!schema.length){ toast('No create form','error'); return; } showModal('New document', `<form id="f-create-documents" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`); const form=document.querySelector('#f-create-documents'); if(form) form.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/documents',{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); doRender(); }catch(err){ toast(err.message,'error'); } }; });
+    el.querySelectorAll('[data-action="new-record"]').forEach(newBtn=>newBtn.onclick=()=>{ const schema=(cfgFor('documents').fields||[]); if(!schema.length){ toast('No create form','error'); return; } showModal('New document', `<form id="f-create-documents" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`); const form=document.querySelector('#f-create-documents'); if(form) form.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/documents',{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); doRender(); }catch(err){ toast(err.message,'error'); } }; });
     el.querySelectorAll('[data-action="refresh-view"]').forEach(btn=>btn.onclick=()=>doRender());
   };
   await doRender();
@@ -662,6 +662,11 @@ const CREATE_SCHEMAS = {
     txt('invoice_no'),num('customer_id'),num('order_id'),dat('issue_date',false,()=>today()),dat('due_date'),
     sel('currency',CURRENCIES,false,'USD'),num('subtotal'),num('tax'),num('fees'),num('discount'),num('total'),
     txt('description'),area('notes')
+  ]},
+  estimates:{fields:[
+    txt('estimate_no'),num('customer_id'),txt('title',true),area('description'),
+    sel('currency',CURRENCIES,false,'USD'),num('subtotal'),num('tax'),num('total'),
+    sel('status',STATUS_DOC,false,'draft'),dat('valid_until')
   ]}
 };
 const PROTECTED_FIELDS = new Set(['id','tenant_id','created_at','updated_at','created_by','updated_by','last_viewed_at','views','token']);
@@ -1055,8 +1060,8 @@ async function renderList(name, el, pageArg){
       };
     });
   });
-  el.querySelectorAll('[data-action="new-record"]').forEach(btn=>{
-    btn.onclick = ()=>{
+  el.querySelectorAll('[data-action="new-record"]').forEach(newBtn=>{
+    newBtn.onclick = ()=>{
       const schema = (cfgFor(name).fields||[]);
       if(!schema.length){ toast('No create form is configured for this view','error'); return; }
       showModal(`New ${meta[0]}`, `<form id="f-create-${name}" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`);
