@@ -3391,24 +3391,66 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     def _traveler_list_rows(self, tenant_id):
+        today = datetime.utcnow().date().isoformat()
         with db() as conn:
-            rows = q(conn, """SELECT t.*, c.name customer_name,
-                              (SELECT COUNT(*) FROM order_passengers p WHERE p.traveler_id=t.id) + (SELECT COUNT(*) FROM pss_bookings b WHERE b.tenant_id=t.tenant_id AND lower(trim(b.passenger_name))=lower(trim(t.full_name))) trips,
-                              (SELECT MIN(o.travel_start) FROM order_passengers p JOIN orders o ON o.id=p.order_id WHERE p.traveler_id=t.id AND o.travel_start>=date('now')) next_travel,
-                              (SELECT COUNT(*) FROM order_passengers p JOIN orders o ON o.id=p.order_id WHERE p.traveler_id=t.id AND o.travel_start<=date('now') AND (o.travel_end IS NULL OR o.travel_end>=date('now'))) on_trip,
-                              (SELECT COALESCE(SUM(o.total_sell-o.total_cost),0) FROM order_passengers p JOIN orders o ON o.id=p.order_id WHERE p.traveler_id=t.id) collection,
-                              (SELECT COALESCE(SUM(o.total_sell),0) FROM order_passengers p JOIN orders o ON o.id=p.order_id WHERE p.traveler_id=t.id) + (SELECT COALESCE(SUM(b.total_amount),0) FROM pss_bookings b WHERE b.tenant_id=t.tenant_id AND lower(trim(b.passenger_name))=lower(trim(t.full_name))) spend
-                              FROM travelers t LEFT JOIN customers c ON c.id=t.customer_id WHERE t.tenant_id=? ORDER BY t.id DESC LIMIT 500""", (tenant_id,))
+            rows = q(conn, """SELECT t.*, c.name customer_name FROM travelers t
+                              LEFT JOIN customers c ON c.id=t.customer_id
+                              WHERE t.tenant_id=? ORDER BY t.id DESC LIMIT 500""", (tenant_id,))
+            if not rows:
+                return []
+            try:
+                pax = q(conn, """SELECT p.traveler_id, o.travel_start, o.travel_end, o.total_sell, o.total_cost
+                                 FROM order_passengers p JOIN orders o ON o.id=p.order_id
+                                 WHERE p.tenant_id=?""", (tenant_id,))
+            except Exception as e:
+                print('traveler pax lookup warning:', e, file=sys.stderr)
+                pax = []
+            try:
+                bookings = q(conn, "SELECT passenger_name, total_amount FROM pss_bookings WHERE tenant_id=?", (tenant_id,))
+            except Exception as e:
+                print('traveler booking lookup warning:', e, file=sys.stderr)
+                bookings = []
+        pax_by_traveler = {}
+        for p in pax:
+            pax_by_traveler.setdefault(p.get('traveler_id'), []).append(p)
+        booking_by_name = {}
+        for b in bookings:
+            name = str(b.get('passenger_name') or '').strip().lower()
+            if name:
+                booking_by_name[name] = booking_by_name.get(name, 0) + float(b.get('total_amount') or 0)
         for r in rows:
+            tid = r.get('id')
+            name = str(r.get('full_name') or '').strip().lower()
+            mine = pax_by_traveler.get(tid, [])
+            starts = [str(x.get('travel_start'))[:10] for x in mine if x.get('travel_start')]
+            future = sorted(s for s in starts if s >= today)
+            r['trips'] = len(mine) + (1 if name and any(str(b.get('passenger_name') or '').strip().lower() == name for b in bookings) else 0)
+            r['next_travel'] = future[0] if future else None
+            r['on_trip'] = 1 if any(
+                str(x.get('travel_start'))[:10] <= today and
+                (not x.get('travel_end') or str(x.get('travel_end'))[:10] >= today)
+                for x in mine if x.get('travel_start')
+            ) else 0
+            r['collection'] = sum(float(x.get('total_sell') or 0) - float(x.get('total_cost') or 0) for x in mine)
+            r['spend'] = sum(float(x.get('total_sell') or 0) for x in mine) + booking_by_name.get(name, 0)
             r['days_to_next'] = self._days_to_date(r.get('next_travel'))
-            r['travel_status'] = 'On trip' if r.get('on_trip') else ('Scheduled' if r.get('next_travel') else 'No Plan')
+            r['travel_status'] = 'On trip' if r['on_trip'] else ('Scheduled' if r['next_travel'] else 'No Plan')
             r['event_count'] = len(self._events_for_traveler(r))
         return rows
 
     def api_travelers_list(self, tenant_id):
-        with db() as conn:
-            self._sync_travelers_from_pss_bookings(conn, tenant_id)
-        return self._json({'travelers': self._traveler_list_rows(tenant_id)})
+        try:
+            with db() as conn:
+                self._sync_travelers_from_pss_bookings(conn, tenant_id)
+        except Exception as e:
+            print('traveler sync warning:', e, file=sys.stderr)
+        try:
+            rows = self._traveler_list_rows(tenant_id)
+        except Exception as e:
+            print('traveler list error:', e, file=sys.stderr)
+            traceback.print_exc()
+            rows = []
+        return self._json({'travelers': rows})
 
     def api_traveler_detail(self, tenant_id, tid):
         tid = self._oid(tid)
