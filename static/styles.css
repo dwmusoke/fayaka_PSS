@@ -430,6 +430,7 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f7f9fc; border
 .doc-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .doc-table-head { font-size: 9px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); text-align: left; padding: 10px 12px; background: var(--soft-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 800; }
 .doc-table-cell { font-size: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
+.doc-table-head.doc-num, .doc-table-cell.doc-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .doc-table tbody tr:nth-child(even) { background: var(--soft-2); }
 .doc-table tbody tr:last-child .doc-table-cell { border-bottom: 1px solid var(--line); }
 .doc-foot { background: var(--soft-2); border-top: 1px solid var(--line); padding: 14px 22px; border-radius: 0 0 14px 14px; font-size: 10px; color: var(--muted); text-align: center; }

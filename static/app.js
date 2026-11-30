@@ -1143,9 +1143,11 @@ function docFooter(p){
 }
 function moneyDoc(v,c){ return v===null||v===undefined||v===''?'-':money(Number(v||0),c||defaultCurrency()); }
 function kv(label,val){ return `<div class="doc-kv"><div class="doc-kv-label">${esc(label)}</div><div class="doc-kv-value">${esc(val||'-')}</div></div>`; }
-function docTable(head,rows){
-  const h=`<thead><tr>${head.map(h=>`<th class="doc-table-head">${esc(h)}</th>`).join('')}</tr></thead>`;
-  const b=rows.map(r=>`<tr>${r.map(c=>`<td class="doc-table-cell">${esc(c)}</td>`).join('')}</tr>`).join('');
+function docTable(head,rows,align){
+  align=align||[];
+  const cls=i=>align[i]==='right'?' doc-num':'';
+  const h=`<thead><tr>${head.map((x,i)=>`<th class="doc-table-head${cls(i)}">${esc(x)}</th>`).join('')}</tr></thead>`;
+  const b=rows.map(r=>`<tr>${r.map((c,i)=>`<td class="doc-table-cell${cls(i)}">${esc(c)}</td>`).join('')}</tr>`).join('');
   return `<table class="doc-table">${h}<tbody>${b}</tbody></table>`;
 }
 async function fetchDocData(kind,id){
@@ -1497,7 +1499,7 @@ function docContent(kind,data,p){
       </div>
       <h4 class="doc-section-title">Journey segments</h4>
       ${docTable(['Flight','Route','Date','Depart','Arrive','Status','Seat'],[[b.flight_no||'-',b.origin+' → '+b.destination,b.flight_date||'-',b.dep_time||'-',b.arr_time||'-',b.ticket_status||'unissued',b.seat_no||'-']])}
-      ${data.tax_lines.length?`<h4 class="doc-section-title">Taxes &amp; fees</h4>${docTable(['Code','Description','Amount'],data.tax_lines.map(t=>[t.tax_code,t.description,moneyDoc(t.amount,t.currency||data.booking?.currency||data.pss_booking?.currency||defaultCurrency())]))}`:''}
+      ${data.tax_lines.length?`<h4 class="doc-section-title">Taxes &amp; fees</h4>${docTable(['Code','Description','Amount'],data.tax_lines.map(t=>[t.tax_code,t.description,moneyDoc(t.amount,t.currency||data.booking?.currency||data.pss_booking?.currency||defaultCurrency())]),[null,null,'right'])}`:''}
       <div class="doc-note"><b>Trace ID:</b> ${esc(b.trace_id||'-')}&nbsp;&nbsp;<b>Channel:</b> ${esc(b.channel_name||'-')}</div>
     `;
     case 'itinerary': return `
@@ -1514,7 +1516,7 @@ function docContent(kind,data,p){
       <div style="flex:1">${kv('Due date',data.invoice.due_date||'-')}${kv('Status',data.invoice.status||'issued')}${kv('Currency',data.invoice.currency||defaultCurrency())}</div>
     </div>
     <h4 class="doc-section-title">Invoice lines</h4>
-    ${docTable(['Description','Qty','Unit price','Tax','Line total'],[['Travel services','1',moneyDoc(data.invoice.subtotal),moneyDoc(data.invoice.tax),moneyDoc(data.invoice.total)]])}
+    ${docTable(['Description','Qty','Unit price','Tax','Line total'],[['Travel services','1',moneyDoc(data.invoice.subtotal),moneyDoc(data.invoice.tax),moneyDoc(data.invoice.total)]],[null,'right','right','right','right'])}
     <div style="display:flex;justify-content:flex-end;margin-top:14px">
       <div style="text-align:right"><div class="doc-amount-label">Grand total</div><div class="doc-amount-value">${moneyDoc(data.invoice.total,data.invoice.currency)}</div></div>
     </div>`;
@@ -1533,11 +1535,11 @@ function docContent(kind,data,p){
       <div style="flex:1">${kv('Valid until',data.estimate.valid_until||'-')}${kv('Status',data.estimate.status||'draft')}${kv('Currency',data.estimate.currency||'USD')}</div>
     </div>
     <h4 class="doc-section-title">Quote lines</h4>
-    ${docTable(['Description','Subtotal','Tax','Total'],[[data.estimate.description||'Travel services',moneyDoc(data.estimate.subtotal),moneyDoc(data.estimate.tax),moneyDoc(data.estimate.total)]])}
+    ${docTable(['Description','Subtotal','Tax','Total'],[[data.estimate.description||'Travel services',moneyDoc(data.estimate.subtotal),moneyDoc(data.estimate.tax),moneyDoc(data.estimate.total)]],[null,'right','right','right'])}
     <div class="doc-note">This quotation is valid until ${esc(data.estimate.valid_until||'')}. Acceptance converts to a booking.</div>`;
     case 'statement': return `
       <h4 class="doc-section-title">Account statement</h4>
-      ${docTable(['Date','Reference','Type','Amount','Balance'],(data.invoices||[]).slice(0,20).map(i=>[i.issue_date,i.invoice_no,'Invoice',moneyDoc(i.total,i.currency),'-']))}
+      ${docTable(['Date','Reference','Type','Amount','Balance'],(data.invoices||[]).slice(0,20).map(i=>[i.issue_date,i.invoice_no,'Invoice',moneyDoc(i.total,i.currency),'-']),[null,null,null,'right','right'])}
       <div style="margin-top:14px;padding:14px;background:#f9fbfd;border:1px solid #dfe7f1;border-radius:10px"><b>Open balance:</b> ${moneyDoc(0)}</div>`;
     case 'journey-document': return `
       <div class="doc-cols">
@@ -1552,7 +1554,7 @@ function docContent(kind,data,p){
         <div style="flex:1">${kv('Currency',data.charter?.currency||data.booking?.currency||'USD')}${kv('Total Amount',moneyDoc(data.charter?.total_amount||data.booking?.total_amount||0,data.charter?.currency||data.booking?.currency||'USD'))}${kv('Status',data.charter?.status||'quoted')}</div>
       </div>
       <h4 class="doc-section-title">Journey</h4>
-      ${docTable(['Flight','Route','Date','Dep','Arr','Aircraft','Seats'],[[data.flight?.flight_no||data.booking?.flight_no||'-',(data.flight?.origin||data.booking?.origin||'')+' → '+(data.flight?.destination||data.booking?.destination||''),data.flight?.flight_date||data.booking?.flight_date||'-',data.flight?.dep_time||'-',data.flight?.arr_time||'-',data.flight?.aircraft||'-',data.flight?.seats||data.booking?.seat_no||'-']])}
+      ${docTable(['Flight','Route','Date','Dep','Arr','Aircraft','Seats'],[[data.flight?.flight_no||data.booking?.flight_no||'-',(data.flight?.origin||data.booking?.origin||'')+' → '+(data.flight?.destination||data.booking?.destination||''),data.flight?.flight_date||data.booking?.flight_date||'-',data.flight?.dep_time||'-',data.flight?.arr_time||'-',data.flight?.aircraft||'-',data.flight?.seats||data.booking?.seat_no||'-']],[null,null,null,null,null,null,'right'])}
       <h4 class="doc-section-title">Passengers</h4>
       ${docTable(['Name','Doc No','Seat','Meal'],(data.charter?.passengers||[]).map(p=>[p.name||'-',p.doc_no||'-',p.seat_no||'-',p.meal_pref||'-'])||[['-','-','-','-']])}
       <h4 class="doc-section-title">Booking Reference</h4>
@@ -1579,7 +1581,7 @@ function docContent(kind,data,p){
         ${docTable(['Flight','Route','Date','Departure','Arrival','Class','Seat'],[[fl, origin+' to '+dest, fdate, dep, arr, b.fare_class||'Y', b.seat_no||'-']])}
         ${segs.length>1?`<h4 class="doc-section-title">Additional segments</h4>${docTable(['Flight','Route','Date','Dep','Arr'],segs.slice(1).map(s=>[s.flight_no||'-',(s.origin||'')+' to '+(s.destination||''),s.flight_date||'-',s.dep_time||'-',s.arr_time||'-']))}`:''}
         <h4 class="doc-section-title">Fare & charges</h4>
-        ${docTable(['Description','Amount'],[['Fare',moneyDoc(b.fare_amount,cur)],['Taxes & fees',moneyDoc(b.taxes,cur)],['Total',moneyDoc(b.total_amount,cur)]])}
+        ${docTable(['Description','Amount'],[['Fare',moneyDoc(b.fare_amount,cur)],['Taxes & fees',moneyDoc(b.taxes,cur)],['Total',moneyDoc(b.total_amount,cur)]],[null,'right'])}
         <div class="doc-note">Ticket ${esc(b.ticket_number||'not issued')} . PNR ${esc(b.pnr||'-')}. Keep this document for your records.</div>`;
     }
     case 'boardingpass': {

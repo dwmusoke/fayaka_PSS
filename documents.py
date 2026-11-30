@@ -469,6 +469,7 @@ def _facts(c, y, facts, branding, title, subtitle):
 def _section(c, y, heading, rows, columns, branding, title, subtitle):
     width, _ = A4
     usable = width - 84
+    right_keys = {'qty', 'unit_price', 'line_total', 'amount', 'tax', 'subtotal', 'total', 'balance', 'price'}
     if y < 110:
         y = _new_page(c, branding, title, subtitle)
     primary, accent, tint, ink, muted = _brand(branding)
@@ -487,7 +488,11 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
         col_x.append(col_x[-1] + usable * col[1])
     for (label, cf), x in zip(columns, col_x):
         cw = usable * cf - 8
-        c.drawString(x + 4, y - 12, _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c))
+        text = _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c)
+        if label in right_keys:
+            c.drawRightString(x + 4 + cw, y - 12, text)
+        else:
+            c.drawString(x + 4, y - 12, text)
     y -= 26
     c.setFont('Helvetica', 8)
     c.setFillColor(colors.HexColor('#132238'))
@@ -507,7 +512,11 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
             c.setFont('Helvetica-Bold', 8)
             for (label, cf), x in zip(columns, col_x):
                 cw = usable * cf - 8
-                c.drawString(x + 4, y - 12, _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c))
+                text = _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c)
+                if label in right_keys:
+                    c.drawRightString(x + 4 + cw, y - 12, text)
+                else:
+                    c.drawString(x + 4, y - 12, text)
             y -= 26
             c.setFont('Helvetica', 8)
             c.setFillColor(colors.HexColor('#132238'))
@@ -516,7 +525,11 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
         for (lines, (label, cf), x) in zip(wrapped, columns, col_x):
             cw = usable * cf - 8
             for i, line in enumerate(lines):
-                c.drawString(x + 4, y - i * 12, _fit(line, 'Helvetica', 8, cw, c))
+                text = _fit(line, 'Helvetica', 8, cw, c)
+                if label in right_keys:
+                    c.drawRightString(x + 4 + cw, y - i * 12, text)
+                else:
+                    c.drawString(x + 4, y - i * 12, text)
         y -= height
     c.setStrokeColor(colors.HexColor('#e4eaf2'))
     c.line(42, y + 4, width - 42, y + 4)
