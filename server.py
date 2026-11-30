@@ -631,6 +631,46 @@ def tenant_subscription_active(conn, tenant_id):
     return True, None
 
 
+def check_inventory_gate(conn, tenant_id, flight_id, pos='ALL', subclass='Y', seats=1):
+    """Return (allowed, message). Checks published POS/subclass availability if present."""
+    inv = q(conn, """SELECT available FROM pss_inventory_availability
+                     WHERE tenant_id=? AND flight_id=? AND pos=? AND pos_subclass=?
+                     ORDER BY published_at DESC LIMIT 1""",
+            (tenant_id, flight_id, pos, subclass), one=True)
+    if inv is not None and int(inv.get('available') or 0) < int(seats or 1):
+        return False, 'No seats available for this flight/POS/subclass'
+    return True, None
+
+
+def check_plan_limit(conn, tenant_id, resource):
+    """Return (allowed, message). Checks plan quota for a resource. Legacy/no-plan allowed."""
+    plan = plan_for_tenant(conn, tenant_id)
+    if not plan:
+        return True, None
+    usage = usage_counts(conn, tenant_id)
+    limits = {
+        'users': ('max_users', usage.get('users', 0), 'User'),
+        'branches': ('max_branches', usage.get('branches', 0), 'Branch'),
+        'orders': ('max_orders_per_month', usage.get('orders_this_month', 0), 'Order'),
+        'connectors': ('max_connectors', usage.get('connectors', 0), 'Connector'),
+    }
+    if resource not in limits:
+        return True, None
+    key, used, label = limits[resource]
+    cap = plan.get(key)
+    if cap is None or cap == '':
+        return True, None
+    try:
+        cap = int(cap)
+    except Exception:
+        return True, None
+    if cap <= 0:
+        return True, None
+    if used >= cap:
+        return False, f'{label} limit reached for plan {plan.get("name") or ""}'.strip()
+    return True, None
+
+
 def usage_counts(conn, tenant_id):
     m = month_range()
     orders_m = q(conn, "SELECT COUNT(*) c FROM orders WHERE tenant_id=? AND substr(created_at,1,7)=?", (tenant_id, m), one=True)['c']
@@ -1718,6 +1758,9 @@ class Handler(BaseHTTPRequestHandler):
     def api_order_create(self, tenant_id, user_id):
         data = read_json(self)
         with db() as conn:
+            ok, msg = check_plan_limit(conn, tenant_id, 'orders')
+            if not ok:
+                return self._json({'error': msg}, 403)
             ts = now_iso()
             src = data.get('source_type') or 'manual'
             pnr = data.get('pnr') or data.get('order_number') or f"MAN-{datetime.utcnow().strftime('%H%M%S')}"
@@ -2987,6 +3030,12 @@ class Handler(BaseHTTPRequestHandler):
     def api_setup_resource(self, tenant_id, slug, table, key, rid, method):
         cols = self._setup_columns(table)
         with db() as conn:
+            if method == 'POST' and not rid:
+                limit_map = {'users': 'users', 'branches': 'branches'}
+                if table in limit_map:
+                    ok, msg = check_plan_limit(conn, tenant_id, limit_map[table])
+                    if not ok:
+                        return self._json({'error': msg}, 403)
             if method == 'GET':
                 rows = q(conn, f"SELECT * FROM {table} WHERE tenant_id=? ORDER BY id DESC LIMIT 1000", (tenant_id,))
                 if table == 'chart_of_accounts':
@@ -4584,6 +4633,9 @@ class Handler(BaseHTTPRequestHandler):
             flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (fid, tenant_id), one=True)
             if not flight:
                 return self._json({'error': 'Flight not found'}, 404)
+            inv_ok, inv_msg = check_inventory_gate(conn, tenant_id, fid, 'ALL', 'Y', 1)
+            if not inv_ok:
+                return self._json({'error': inv_msg}, 400)
             requested_pnr = (data.get('pnr') or '').strip().upper().replace('-', '').replace(' ', '')[:6]
             pnr = requested_pnr
             while True:
@@ -5681,6 +5733,9 @@ class Handler(BaseHTTPRequestHandler):
             name = (data.get('passenger_name') or '').strip()
             if not name:
                 return self._json({'error': 'passenger_name required'}, 400)
+            ok_limit, limit_msg = check_plan_limit(conn, tenant_id, 'orders')
+            if not ok_limit:
+                return self._json({'error': limit_msg}, 403)
             trip_type = str(data.get('trip_type') or 'oneway').lower()
             if trip_type in ('return', 'round_trip', 'round-trip'):
                 trip_type = 'roundtrip'
@@ -5704,12 +5759,9 @@ class Handler(BaseHTTPRequestHandler):
                     flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (fid, tenant_id), one=True)
                     if not flight:
                         raise ValueError('Flight not found')
-                    inv = q(conn, """SELECT available FROM pss_inventory_availability
-                                     WHERE tenant_id=? AND flight_id=? AND pos=? AND pos_subclass=?
-                                     ORDER BY published_at DESC LIMIT 1""",
-                            (tenant_id, fid, pos, subclass), one=True)
-                    if inv is not None and int(inv.get('available') or 0) <= 0:
-                        raise ValueError('No seats available for this flight/POS/subclass')
+                    inv_ok, inv_msg = check_inventory_gate(conn, tenant_id, fid, pos, subclass, 1)
+                    if not inv_ok:
+                        raise ValueError(inv_msg)
                     reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-1, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>0",
                                             (now_iso(), fid, tenant_id))
                     if reserved.rowcount < 1:
@@ -7100,6 +7152,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not f:
                         raise ValueError('Flight not found')
                     needed = len(passengers)
+                    inv_ok, inv_msg = check_inventory_gate(conn, tenant['id'], fid, 'WEB', cabin, needed)
+                    if not inv_ok:
+                        raise ValueError(inv_msg)
                     reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-?, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>=?",
                                             (needed, now_iso(), fid, tenant['id'], needed))
                     if reserved.rowcount < 1:
@@ -8183,13 +8238,13 @@ class Handler(BaseHTTPRequestHandler):
                                    'url': f'/api/pss/payments/flutterwave/verify?tx_ref={tx_ref}&status=successful'})
             cfg = gw.get('config') or {}
             payload = {'tx_ref': tx_ref, 'amount': amount, 'currency': cur,
-                       'email': data.get('email') or bookings[0].get('contact_email') or 'passenger@fayaka.aero',
+                       'email': data.get('email') or bookings[0].get('contact_email') or f"passenger@{(tenant or {}).get('code','airline').lower()}.aero",
                        'phonenumber': data.get('phone') or bookings[0].get('contact_phone') or '',
-                       'name': bookings[0].get('passenger_name') or 'Fayaka passenger',
+                       'name': bookings[0].get('passenger_name') or f"{(tenant or {}).get('name') or 'Airline'} passenger",
                        'payment_options': cfg.get('methods', 'mobilemoney,card,banktransfer,ussd'),
-                       'redirect_url': data.get('redirect_url') or f"{cfg.get('site_url','')}/portal/fayaka",
-                       'meta': {'pnr': pnr, 'source': 'portal'},
-                       'customizations': {'title': 'Fayaka Airline', 'description': f'Flight {pnr}'}}
+                       'redirect_url': data.get('redirect_url') or f"{cfg.get('site_url','')}/portal/{(tenant or {}).get('code','fayaka')}",
+                       'meta': {'pnr': pnr, 'source': 'portal', 'tenant_id': tenant['id']},
+                       'customizations': {'title': (tenant or {}).get('name') or 'Airline', 'description': f'Flight {pnr}'}}
             status, resp = flutterwave_request('POST', '/payments', secret, payload)
             link = (resp or {}).get('data', {}).get('link') if status in (200, 201) else None
             return self._json({'ok': bool(link), 'tx_ref': tx_ref, 'url': link,

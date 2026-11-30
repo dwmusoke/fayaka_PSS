@@ -157,6 +157,20 @@ async function init(){
   document.addEventListener('keydown', e=>{ if(e.key === 'Escape') closeFlightDetails(); });
   await loadDisruptions();
   try{ const me = await api('/api/portal/me'); if(me && me.customer) portalCustomer = me.customer; }catch(e){}
+  // Complete a Flutterwave payment after returning from the gateway
+  try{
+    const params = new URLSearchParams(location.search);
+    const txRef = params.get('tx_ref') || sessionStorage.getItem('flwTxRef');
+    if(txRef && (params.get('status') || params.get('transaction_id'))){
+      const r = await api('/api/pss/payments/flutterwave/verify?tx_ref='+encodeURIComponent(txRef)+'&status='+encodeURIComponent(params.get('status')||'successful')+(params.get('transaction_id')?'&transaction_id='+encodeURIComponent(params.get('transaction_id')):''));
+      sessionStorage.removeItem('flwTxRef');
+      const pnr = sessionStorage.getItem('flwPnr') || '';
+      toast(r.message || 'Payment verified');
+      showTab('manage');
+      if(pnr){ const mp=document.getElementById('m-pnr'); if(mp) mp.value=pnr; }
+      try{ await loadBooking(); }catch(e){}
+    }
+  }catch(e){ console.warn('payment verify:', e.message); }
 }
 
 async function loadPortalBranding(){
@@ -654,7 +668,12 @@ async function pay(pnr){
     if(method==='flutterwave'){
       const r=await api('/api/pss/payments/flutterwave/init',{method:'POST',body:JSON.stringify({tenant:document.getElementById('m-tenant').value,pnr,
         amount:document.getElementById('p-amount').value,email:document.getElementById('bk-email')?.value||'',phone:document.getElementById('bk-phone')?.value||'',last_name:document.getElementById('m-last')?.value.trim()||''})});
-      if(r.url){ location.href=r.url.startsWith('http')?r.url:((window.API_BASE||'')+r.url); return; }
+      if(r.url || r.tx_ref){
+        if(r.tx_ref) sessionStorage.setItem('flwTxRef', r.tx_ref);
+        sessionStorage.setItem('flwPnr', pnr);
+        const target = r.url || '/api/pss/payments/flutterwave/verify?tx_ref='+encodeURIComponent(r.tx_ref)+'&status=successful';
+        location.href=target.startsWith('http')?target:((window.API_BASE||'')+target); return;
+      }
       msg.textContent='Payment gateway unavailable'; msg.classList.remove('hidden'); return;
     }
     await api('/api/portal/pay',{method:'POST',body:JSON.stringify({tenant:document.getElementById('m-tenant').value, pnr,

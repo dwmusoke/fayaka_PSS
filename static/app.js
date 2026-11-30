@@ -49,6 +49,15 @@ function statusBadge(status){
   const cls = good.includes(s)?'good':warn.includes(s)?'warn':bad.includes(s)?'bad':'info';
   return `<span class="badge ${cls}">${esc(status||'-')}</span>`;
 }
+async function genericStatusAction(name, path, id, status, el){
+  if(!confirm(`Set status to "${status}"?`)) return;
+  try{
+    const field = (name==='pss-bookings' && status==='cancelled') ? 'booking_status' : 'status';
+    await apiPut(path, id, {[field]: status});
+    toast(`Status → ${status}`);
+    if(el) renderList(name, el);
+  }catch(err){ toast(err.message,'error'); }
+}
 function badgeForTicket(st){
   if(st==='ticketed') return '<span class="badge good">ticketed</span>';
   if(st==='ticketing_pending') return '<span class="badge warn">pending</span>';
@@ -963,7 +972,15 @@ async function renderList(name, el, pageArg){
       if(itemAction==='duplicate'){ el.querySelector(`[data-action="duplicate"][data-id="${CSS.escape(id)}"]`)?.click(); return; }
       if(itemAction==='ticket'){ el.querySelector(`[data-action="ticket"][data-id="${CSS.escape(id)}"]`)?.click(); return; }
       if(['pdf','receipt','statement','boardingpass','itinerary','voucher','booking-confirmation','credit-note','quotation','journeypass'].includes(itemAction) || btn.getAttribute('data-pdf')){ const pdf = btn.getAttribute('data-pdf')||itemAction; openPdfViewer(`/api/documents/pdf/${pdf}/${encodeURIComponent(id)}`, row.ref||row.title||pdf.replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase())); return; }
-      if(itemAction==='post'){ try{ await api(path+'/'+encodeURIComponent(id)+'/post',{method:'POST',body:'{}'}); toast('Posted'); renderList(name,el); }catch(err){ toast(err.message,'error'); } return; }
+      if(itemAction==='post'){ await genericStatusAction(name, path, id, 'posted', el); return; }
+      if(itemAction==='approve'){ await genericStatusAction(name, path, id, 'approved', el); return; }
+      if(itemAction==='match'){ await genericStatusAction(name, path, id, 'matched', el); return; }
+      if(itemAction==='reconcile'){ await genericStatusAction(name, path, id, 'reconciled', el); return; }
+      if(itemAction==='deactivate'){ await genericStatusAction(name, path, id, 'inactive', el); return; }
+      if(itemAction==='cancel'){ await genericStatusAction(name, path, id, 'cancelled', el); return; }
+      if(itemAction==='download'){
+        const a=document.createElement('a'); a.href=`/api/documents/${encodeURIComponent(id)}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); return;
+      }
       if(itemAction==='refund'){ openRefund(id); return; }
       if(itemAction==='travel-docs'){ openBookingDocuments(name, row); return; }
       if(['charter-quote','charter-confirm','charter-passengers','charter-complete'].includes(itemAction)){ openCharterOps(itemAction, row); return; }
@@ -1002,6 +1019,11 @@ async function renderList(name, el, pageArg){
       if(form) form.onsubmit = async (ev)=>{ ev.preventDefault(); try{ await api(createPath,{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); renderList(name,el); }catch(err){ toast(err.message,'error'); } };
     };
   });
+  const statusActions={'post':'posted','approve':'approved','match':'matched','reconcile':'reconciled','deactivate':'inactive','cancel':'cancelled'};
+  Object.entries(statusActions).forEach(([a,st])=>{
+    el.querySelectorAll(`[data-action="${a}"]`).forEach(b=>{ b.onclick=()=>genericStatusAction(name, path, b.getAttribute('data-id'), st, el); });
+  });
+  el.querySelectorAll('[data-action="download"]').forEach(b=>{ b.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/documents/${encodeURIComponent(b.getAttribute('data-id'))}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); }; });
   el.querySelectorAll('[data-action="refresh-view"]').forEach(btn=>{ btn.onclick = ()=> renderList(name,el); });
   el.querySelectorAll('[data-action="modal-close"]').forEach(btn=>{ btn.onclick = ()=> hideModal(); });
 
@@ -1233,7 +1255,7 @@ async function openBookingDocuments(view,row){
   const qs=new URLSearchParams();
   if(isBooking&&id) qs.set('booking_id',id);
   if(pnr) qs.set('pnr',pnr);
-  if(!isBooking&&id) qs.set('customer_id',id);
+  if(!isBooking && (row.customer_id || id)) qs.set('customer_id',row.customer_id||id);
   showModal('Travel documents', `<div class="panel"><div class="panel-body" id="travel-docs-body"><div class="muted small">Loading documents...</div></div></div>`);
   const body=document.getElementById('travel-docs-body'); if(!body) return;
   let docs=[];
@@ -2883,6 +2905,14 @@ async function render_ai_assistant(el){
         <div class="form-cols"><div><label>Origin</label><input id="ai-forecast-orig" value="EBB" style="width:100%"></div><div><label>Destination</label><input id="ai-forecast-dest" value="NBO" style="width:100%"></div><div><button class="mini-btn primary" id="ai-forecast-btn" style="margin-top:20px">Forecast</button></div></div>
         <div id="ai-forecast-result" class="muted small" style="margin-top:10px"></div>
       </div></div>
+      <div class="panel"><div class="panel-head"><h3>Smart Seat Suggestion</h3></div><div class="panel-body">
+        <div class="form-cols"><div><label>Flight ID</label><input id="ai-seat-fid" type="number" value="3" style="width:100%"></div><div><label>Window</label><select id="ai-seat-window"><option value="0">No</option><option value="1">Yes</option></select></div><div><label>Front</label><select id="ai-seat-front"><option value="0">No</option><option value="1">Yes</option></select></div><div><button class="mini-btn primary" id="ai-seat-btn" style="margin-top:20px">Suggest</button></div></div>
+        <div id="ai-seat-result" class="muted small" style="margin-top:10px"></div>
+      </div></div>
+      <div class="panel"><div class="panel-head"><h3>Ancillary Upsell Recommendations</h3></div><div class="panel-body">
+        <div class="form-cols"><div><label>Flight ID</label><input id="ai-anc-fid" type="number" value="3" style="width:100%"></div><div><button class="mini-btn primary" id="ai-anc-btn" style="margin-top:20px">Recommend</button></div></div>
+        <div id="ai-anc-result" class="muted small" style="margin-top:10px"></div>
+      </div></div>
     </div>`;
   const nlBtn = $('#ai-nl-btn', el);
   if(nlBtn) nlBtn.onclick = async () => {
@@ -2920,6 +2950,25 @@ async function render_ai_assistant(el){
     const r = await api('/api/ai/fare-forecast?origin='+encodeURIComponent(o)+'&destination='+encodeURIComponent(d));
     const res = $('#ai-forecast-result', el);
     if(res) res.innerHTML = (r.forecasts||[]).map(f=>`<div class="doc-hub-row">${esc(f.flight_no)} ${esc(f.flight_date)}: ${esc(f.current_fare)} → ${esc(f.forecast_fare)} (${esc(f.recommendation)}) load ${esc(f.load_factor)}</div>`).join('') || '<div class="muted">No flights found</div>';
+  };
+  const seatBtn = $('#ai-seat-btn', el);
+  if(seatBtn) seatBtn.onclick = async () => {
+    const fid = $('#ai-seat-fid', el).value;
+    const prefs = {window: $('#ai-seat-window', el).value === '1', front: $('#ai-seat-front', el).value === '1'};
+    try{
+      const r = await api('/api/ai/seat-suggest', {method:'POST', body:JSON.stringify({flight_id:Number(fid), preferences:prefs})});
+      const res = $('#ai-seat-result', el);
+      if(res) res.innerHTML = (r.suggestions||[]).map(s=>`<div class="doc-hub-row">Seat <b>${esc(s.seat)}</b> · score ${esc(s.score)}</div>`).join('') || '<div class="muted">No suggestions</div>';
+    }catch(e){ const res=$('#ai-seat-result',el); if(res) res.textContent=e.message; }
+  };
+  const ancBtn = $('#ai-anc-btn', el);
+  if(ancBtn) ancBtn.onclick = async () => {
+    const fid = $('#ai-anc-fid', el).value;
+    try{
+      const r = await api('/api/ai/ancillary-recommend?flight_id='+encodeURIComponent(fid));
+      const res = $('#ai-anc-result', el);
+      if(res) res.innerHTML = (r.recommendations||[]).map(a=>`<div class="doc-hub-row">${esc(a.name)} · ${esc(a.price)} ${esc(a.currency||'')} · popularity ${esc(a.popularity)}${a.already_purchased?' · already purchased':''}</div>`).join('') || '<div class="muted">No recommendations</div>';
+    }catch(e){ const res=$('#ai-anc-result',el); if(res) res.textContent=e.message; }
   };
 }
 async function render_airlines(el){
