@@ -7650,110 +7650,120 @@ class Handler(BaseHTTPRequestHandler):
         portal_customer_id = psess['customer_id'] if psess else None
         erp = {}
         sync_errors = 0
-        with db() as conn:
-            web_channel_row = q(conn, "SELECT id FROM pss_channels WHERE tenant_id=? AND code='WEB'", (tenant['id'],), one=True)
-            web_channel = web_channel_row['id'] if web_channel_row else None
-            sess_email = sess_phone = None
-            if portal_customer_id:
-                pc = q(conn, "SELECT email,phone FROM portal_customers WHERE id=? AND tenant_id=?",
-                       (portal_customer_id, tenant['id']), one=True)
-                if pc:
-                    sess_email = (pc.get('email') or '').strip() or None
-                    sess_phone = (pc.get('phone') or '').strip() or None
-            conn.execute("SAVEPOINT portal_book")
-            try:
-                flights = []
-                for fid in flight_ids:
-                    f = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=? AND LOWER(COALESCE(status,'scheduled'))='scheduled'", (fid, tenant['id']), one=True)
-                    if not f:
-                        raise ValueError('Flight not found')
-                    needed = len(passengers)
-                    inv_ok, inv_msg = check_inventory_gate(conn, tenant['id'], fid, 'WEB', cabin, needed)
-                    if not inv_ok:
-                        raise ValueError(inv_msg)
-                    reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-?, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>=?",
-                                            (needed, now_iso(), fid, tenant['id'], needed))
-                    if reserved.rowcount < 1:
-                        raise ValueError('A selected flight does not have enough seats - no booking was made')
-                    flights.append(f)
-                booking_ids, rows_meta, total = [], [], 0.0
-                for pax in passengers:
-                    name = str(pax.get('full_name') or pax.get('name') or '').strip()
-                    if not name:
-                        raise ValueError('Passenger name required')
-                    ptype = str(pax.get('type') or pax.get('passenger_type') or 'ADT').upper()
-                    for idx, f in enumerate(flights):
-                        fare = round(float(f.get('base_fare') or 0) * multiplier, 2)
-                        taxes = round(fare * 0.10, 2) if ptype != 'INF' else 0.0
-                        amount = fare + taxes
-                        total += amount
-                        row_pnr = pnr if not booking_ids else f"{pnr}-{len(booking_ids)+1}"
-                        cols = ['tenant_id','pnr','trip_pnr','flight_id','passenger_name','passenger_type','doc_no',
-                                'contact_email','contact_phone','channel_id','airport_code','fare_class','fare_amount',
-                                'taxes','total_amount','currency','ticket_status','payment_status','booking_status',
-                                'booking_source','trace_id','itinerary_id','trip_type','segment_index','created_at','updated_at','portal_customer_id']
-                        vals = [tenant['id'], row_pnr, pnr, f['id'], name, ptype, pax.get('doc_no'),
-                                contact.get('email') or pax.get('email') or sess_email,
-                                contact.get('phone') or pax.get('phone') or sess_phone, web_channel,
-                                f.get('origin'), cabin, fare, taxes, amount, booking_currency,
-                                'unissued', 'pending', 'confirmed', 'portal', trace_id, itinerary_id, trip, idx,
-                                now_iso(), now_iso(), portal_customer_id]
-                        conn.execute("INSERT INTO pss_bookings(" + ','.join(cols) + ") VALUES (" + ','.join(['?'] * len(cols)) + ")", vals)
-                        bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
-                        booking_ids.append(bid)
-                        rows_meta.append((bid, f['id']))
-                        self._seed_tax_lines(conn, tenant['id'], bid, {'taxes': taxes, 'currency': booking_currency})
-                seat_by_flight = {}
-                for s in (data.get('seat_selections') or []):
-                    fid = self._oid(s.get('flight_id'))
-                    seat = str(s.get('seat') or '').strip().upper()
-                    if fid and seat:
-                        seat_by_flight.setdefault(fid, []).append(seat)
-                for fid, seats in seat_by_flight.items():
-                    for bid, row_fid in rows_meta:
-                        if row_fid != fid or not seats:
+        try:
+            with db() as conn:
+                web_channel_row = q(conn, "SELECT id FROM pss_channels WHERE tenant_id=? AND code='WEB'", (tenant['id'],), one=True)
+                web_channel = web_channel_row['id'] if web_channel_row else None
+                sess_email = sess_phone = None
+                if portal_customer_id:
+                    pc = q(conn, "SELECT email,phone FROM portal_customers WHERE id=? AND tenant_id=?",
+                           (portal_customer_id, tenant['id']), one=True)
+                    if pc:
+                        sess_email = (pc.get('email') or '').strip() or None
+                        sess_phone = (pc.get('phone') or '').strip() or None
+                conn.execute("SAVEPOINT portal_book")
+                try:
+                    flights = []
+                    for fid in flight_ids:
+                        f = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=? AND LOWER(COALESCE(status,'scheduled'))='scheduled'", (fid, tenant['id']), one=True)
+                        if not f:
+                            raise ValueError('Flight not found')
+                        needed = len(passengers)
+                        inv_ok, inv_msg = check_inventory_gate(conn, tenant['id'], fid, 'WEB', cabin, needed)
+                        if not inv_ok:
+                            raise ValueError(inv_msg)
+                        reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-?, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>=?",
+                                                (needed, now_iso(), fid, tenant['id'], needed))
+                        if reserved.rowcount < 1:
+                            raise ValueError('A selected flight does not have enough seats - no booking was made')
+                        flights.append(f)
+                    booking_ids, rows_meta, total = [], [], 0.0
+                    for pax in passengers:
+                        name = str(pax.get('full_name') or pax.get('name') or '').strip()
+                        if not name:
+                            raise ValueError('Passenger name required')
+                        ptype = str(pax.get('type') or pax.get('passenger_type') or 'ADT').upper()
+                        for idx, f in enumerate(flights):
+                            fare = round(float(f.get('base_fare') or 0) * multiplier, 2)
+                            taxes = round(fare * 0.10, 2) if ptype != 'INF' else 0.0
+                            amount = fare + taxes
+                            total += amount
+                            row_pnr = pnr if not booking_ids else f"{pnr}-{len(booking_ids)+1}"
+                            cols = ['tenant_id','pnr','trip_pnr','flight_id','passenger_name','passenger_type','doc_no',
+                                    'contact_email','contact_phone','channel_id','airport_code','fare_class','fare_amount',
+                                    'taxes','total_amount','currency','ticket_status','payment_status','booking_status',
+                                    'booking_source','trace_id','itinerary_id','trip_type','segment_index','created_at','updated_at','portal_customer_id']
+                            vals = [tenant['id'], row_pnr, pnr, f['id'], name, ptype, pax.get('doc_no'),
+                                    contact.get('email') or pax.get('email') or sess_email,
+                                    contact.get('phone') or pax.get('phone') or sess_phone, web_channel,
+                                    f.get('origin'), cabin, fare, taxes, amount, booking_currency,
+                                    'unissued', 'pending', 'confirmed', 'portal', trace_id, itinerary_id, trip, idx,
+                                    now_iso(), now_iso(), portal_customer_id]
+                            cur = conn.execute("INSERT INTO pss_bookings(" + ','.join(cols) + ") VALUES (" + ','.join(['?'] * len(cols)) + ")", vals)
+                            bid = cur.lastrowid or (q(conn, "SELECT id FROM pss_bookings WHERE tenant_id=? AND pnr=? AND flight_id=? ORDER BY id DESC LIMIT 1", (tenant['id'], row_pnr, f['id']), one=True) or {}).get('id')
+                            booking_ids.append(bid)
+                            rows_meta.append((bid, f['id']))
+                            self._seed_tax_lines(conn, tenant['id'], bid, {'taxes': taxes, 'currency': booking_currency})
+                    seat_by_flight = {}
+                    for s in (data.get('seat_selections') or []):
+                        fid = self._oid(s.get('flight_id'))
+                        seat = str(s.get('seat') or '').strip().upper()
+                        if fid and seat:
+                            seat_by_flight.setdefault(fid, []).append(seat)
+                    for fid, seats in seat_by_flight.items():
+                        for bid, row_fid in rows_meta:
+                            if row_fid != fid or not seats:
+                                continue
+                            conn.execute("UPDATE pss_bookings SET seat_no=? WHERE id=? AND tenant_id=? AND seat_no IS NULL",
+                                         (seats.pop(0), bid, tenant['id']))
+                    selected_flight_ids = set(flight_ids)
+                    for item in (data.get('ancillaries') or []):
+                        aid = self._oid(item.get('ancillary_id'))
+                        anc = q(conn, "SELECT * FROM pss_ancillaries WHERE id=? AND tenant_id=?", (aid, tenant['id']), one=True)
+                        if not anc:
                             continue
-                        conn.execute("UPDATE pss_bookings SET seat_no=? WHERE id=? AND tenant_id=? AND seat_no IS NULL",
-                                     (seats.pop(0), bid, tenant['id']))
-                selected_flight_ids = set(flight_ids)
-                for item in (data.get('ancillaries') or []):
-                    aid = self._oid(item.get('ancillary_id'))
-                    anc = q(conn, "SELECT * FROM pss_ancillaries WHERE id=? AND tenant_id=?", (aid, tenant['id']), one=True)
-                    if not anc:
-                        continue
-                    if str(anc.get('status') or 'active').lower() not in ('active', 'sold'):
-                        continue
-                    anc_flight = self._oid(anc.get('flight_id'))
-                    if anc_flight and anc_flight not in selected_flight_ids:
-                        continue
-                    qty = max(1, int(item.get('quantity') or 1))
-                    amount = float(anc.get('price') or 0) * qty
-                    total += amount
-                    conn.execute("""INSERT INTO pss_ancillary_sales(tenant_id,sale_no,booking_id,ancillary_id,description,quantity,unit_price,amount,currency,status,payment_status,trace_id,created_by,created_at,updated_at)
-                                    VALUES (?,?,?,?,?,?,?,?,?,'sold','pending',?,NULL,?,?)""",
-                                 (tenant['id'], self._psn('ANC'), booking_ids[0], aid, anc.get('name'), qty,
-                                  anc.get('price') or 0, amount, anc.get('currency') or 'USD', trace_id, now_iso(), now_iso()))
-                self._trace(conn, tenant['id'], 'portal', 'pss_booking', booking_ids[0], 'booking_created',
-                            contact.get('email') or passengers[0].get('full_name'),
-                            f"PNR {pnr} · {len(passengers)} pax · {len(flights)} segment(s)", trace_id, self)
-                if booking_ids:
+                        if str(anc.get('status') or 'active').lower() not in ('active', 'sold'):
+                            continue
+                        anc_flight = self._oid(anc.get('flight_id'))
+                        if anc_flight and anc_flight not in selected_flight_ids:
+                            continue
+                        qty = max(1, int(item.get('quantity') or 1))
+                        amount = float(anc.get('price') or 0) * qty
+                        total += amount
+                        conn.execute("""INSERT INTO pss_ancillary_sales(tenant_id,sale_no,booking_id,ancillary_id,description,quantity,unit_price,amount,currency,status,payment_status,trace_id,created_by,created_at,updated_at)
+                                        VALUES (?,?,?,?,?,?,?,?,?,'sold','pending',?,NULL,?,?)""",
+                                     (tenant['id'], self._psn('ANC'), booking_ids[0], aid, anc.get('name'), qty,
+                                      anc.get('price') or 0, amount, anc.get('currency') or 'USD', trace_id, now_iso(), now_iso()))
+                    self._trace(conn, tenant['id'], 'portal', 'pss_booking', booking_ids[0], 'booking_created',
+                                contact.get('email') or passengers[0].get('full_name'),
+                                f"PNR {pnr} A� {len(passengers)} pax A� {len(flights)} segment(s)", trace_id, self)
+                    if booking_ids:
+                        try:
+                            erp = self._erp_sync_pss_booking(conn, tenant['id'], booking_ids[0], actor='portal', source='portal') or {}
+                        except Exception as exc:
+                            sync_errors += 1
+                            self._log_exception(exc)
+                        try:
+                            import loyalty as _loyalty
+                            _first = q(conn, "SELECT * FROM pss_bookings WHERE id=?", (booking_ids[0],), one=True)
+                            if _first:
+                                _loyalty.accrue_for_booking(conn, tenant['id'], _first, total)
+                        except Exception:
+                            pass
+                    conn.execute("RELEASE portal_book")
+                except Exception as exc:
+                    self._log_exception(exc)
                     try:
-                        erp = self._erp_sync_pss_booking(conn, tenant['id'], booking_ids[0], actor='portal', source='portal') or {}
-                    except Exception as exc:
-                        sync_errors += 1
-                        self._log_exception(exc)
-                    try:
-                        import loyalty as _loyalty
-                        _first = q(conn, "SELECT * FROM pss_bookings WHERE id=?", (booking_ids[0],), one=True)
-                        if _first:
-                            _loyalty.accrue_for_booking(conn, tenant['id'], _first, total)
+                        conn.execute("ROLLBACK TO portal_book")
                     except Exception:
                         pass
-                conn.execute("RELEASE portal_book")
-            except Exception as exc:
-                self._log_exception(exc)
-                conn.execute("ROLLBACK TO portal_book")
-                return self._json({'error': 'Booking failed - please try again'}, 400)
+                    msg = str(exc)
+                    if 'not enough seats' in msg.lower() or 'flight not found' in msg.lower() or 'passenger name required' in msg.lower() or 'inventory' in msg.lower():
+                        return self._json({'error': msg}, 400)
+                    return self._json({'error': f'Booking failed: {msg}'}, 500)
+        except Exception as exc:
+            self._log_exception(exc)
+            return self._json({'error': f'Booking failed: {exc}'}, 500)
         if not erp.get('invoice_no') and booking_ids:
             with db() as conn:
                 inv = q(conn, "SELECT id,invoice_no FROM invoices WHERE tenant_id=? AND pss_booking_id=? ORDER BY id DESC LIMIT 1",
