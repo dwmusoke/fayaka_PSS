@@ -254,6 +254,20 @@ def _today():
     return date.today().isoformat()
 
 
+def _tenant_currency_value(conn, tenant_id):
+    row = q(conn, "SELECT settings_json FROM tenants WHERE id=?", (tenant_id,), one=True) or {}
+    try:
+        settings = json.loads(row.get('settings_json') or '{}')
+    except Exception:
+        settings = {}
+    cur = (settings.get('default_currency') or settings.get('currency') or '').strip().upper()
+    if cur:
+        return cur
+    ap = q(conn, "SELECT default_currency FROM agency_profile WHERE tenant_id=?", (tenant_id,), one=True) or {}
+    cur = (ap.get('default_currency') or '').strip().upper()
+    return cur or 'USD'
+
+
 WEBHOOK_EVENTS = (
     'offer.created', 'order.created', 'order.cancelled', 'booking.created',
     'payment.received', 'disruption.created', 'rebooking.confirmed', 'tenant.onboarded'
@@ -603,6 +617,20 @@ def plan_for_tenant(conn, tenant_id):
     return q(conn, "SELECT p.* FROM plans p JOIN tenants t ON t.plan_id=p.id WHERE t.id=?", (tenant_id,), one=True)
 
 
+def tenant_subscription_active(conn, tenant_id):
+    """Return (is_active, reason). Legacy tenants without a subscription row are allowed."""
+    sub = q(conn, "SELECT status, end_date FROM subscriptions WHERE tenant_id=? ORDER BY id DESC LIMIT 1", (tenant_id,), one=True)
+    if not sub:
+        return True, None
+    status = str(sub.get('status') or 'active').lower()
+    if status in ('cancelled', 'suspended', 'expired', 'inactive', 'past_due'):
+        return False, 'Subscription ' + status
+    end_date = sub.get('end_date')
+    if end_date and str(end_date)[:10] < _today():
+        return False, 'Subscription expired'
+    return True, None
+
+
 def usage_counts(conn, tenant_id):
     m = month_range()
     orders_m = q(conn, "SELECT COUNT(*) c FROM orders WHERE tenant_id=? AND substr(created_at,1,7)=?", (tenant_id, m), one=True)['c']
@@ -677,7 +705,7 @@ def apply_subscription_payment_success(conn, tenant_id, invoice_id, payment_row,
         txid = str((gateway_data or {}).get('id') or payment_row.get('transaction_id') or '')
         flw_ref = str((gateway_data or {}).get('flw_ref') or payment_row.get('flw_ref') or '')
         amount = float((gateway_data or {}).get('amount') or payment_row.get('amount') or inv.get('amount') or 0)
-        currency = (gateway_data or {}).get('currency') or payment_row.get('currency') or inv.get('currency') or self._tenant_currency(conn, tenant_id) or 'USD'
+        currency = (gateway_data or {}).get('currency') or payment_row.get('currency') or inv.get('currency') or _tenant_currency_value(conn, tenant_id) or 'USD'
         method = (gateway_data or {}).get('payment_type') or payment_row.get('payment_method') or 'mobilemoney'
         cust = (gateway_data or {}).get('customer') or {}
         conn.execute("""UPDATE subscription_payments SET status='successful', transaction_id=?, flw_ref=?, amount=?, currency=?, payment_method=?, customer_phone=COALESCE(?,customer_phone), customer_email=COALESCE(?,customer_email), raw_json=?, verified_at=? WHERE id=?""",
@@ -1524,6 +1552,10 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"[login] failed tenant={tenant_code} reason=unknown_tenant", file=sys.stderr)
                 _note_login_fail(fail_key)
                 return self._json({'error': 'Invalid tenant'}, 401)
+            sub_ok, sub_reason = tenant_subscription_active(conn, t['id'])
+            if not sub_ok:
+                print(f"[login] failed tenant={tenant_code} reason={sub_reason}", file=sys.stderr)
+                return self._json({'error': sub_reason or 'Subscription inactive', 'code': 'subscription_inactive'}, 403)
             u = q(conn, "SELECT * FROM users WHERE tenant_id=? AND username=? AND status='active'",
                   (t['id'], username), one=True)
             ok, upgraded = _verify_password((u or {}).get('password'), password)
@@ -6131,20 +6163,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({'ok': True, 'refund_no': refund_no, 'status': pay_status})
 
     def _tenant_currency(self, conn, tenant_id):
-        row = q(conn, "SELECT settings_json FROM tenants WHERE id=?", (tenant_id,), one=True) or {}
-        try:
-            settings = json.loads(row.get('settings_json') or '{}')
-        except Exception:
-            settings = {}
-        cur = (settings.get('default_currency') or settings.get('currency') or '').strip().upper()
-        if cur:
-            return cur
-        ap = q(conn, "SELECT default_currency FROM agency_profile WHERE tenant_id=?", (tenant_id,), one=True) or {}
-        cur = (ap.get('default_currency') or '').strip().upper()
-        if cur:
-            return cur
-        br = q(conn, "SELECT currency FROM tenant_branding WHERE tenant_id=?", (tenant_id,), one=True) if False else {}
-        return 'USD'
+        return _tenant_currency_value(conn, tenant_id)
 
     def _wallet_currency(self, conn, tenant_id):
         return self._tenant_currency(conn, tenant_id)
@@ -7032,6 +7051,10 @@ class Handler(BaseHTTPRequestHandler):
         tenant = self._portal_tenant(data.get('tenant'))
         if not tenant:
             return self._json({'error': 'Unknown airline portal'}, 404)
+        with db() as _conn:
+            _ok, _reason = tenant_subscription_active(_conn, tenant['id'])
+        if not _ok:
+            return self._json({'error': _reason or 'Subscription inactive', 'code': 'subscription_inactive'}, 403)
         booking_currency = (data.get('currency') or '').strip().upper() or 'USD'
         flight_ids = data.get('flights') or []
         if isinstance(flight_ids, (str, int)):
@@ -7962,6 +7985,10 @@ class Handler(BaseHTTPRequestHandler):
         tenant = self._portal_tenant(data.get('tenant'))
         if not tenant:
             return self._json({'error': 'Unknown airline portal'}, 404)
+        with db() as _conn:
+            _ok, _reason = tenant_subscription_active(_conn, tenant['id'])
+        if not _ok:
+            return self._json({'error': _reason or 'Subscription inactive', 'code': 'subscription_inactive'}, 403)
         email = (data.get('email') or '').strip().lower()
         password = data.get('password') or ''
         key = _login_ident(self, 'portal', f"{tenant['code']}|{email}")

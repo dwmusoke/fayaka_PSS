@@ -100,7 +100,9 @@ def _adapt_sql(sql, is_pg):
     s = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", s, flags=re.IGNORECASE)
     s = re.sub(r"\bINSERT\s+OR\s+REPLACE\s+INTO\b", "INSERT INTO", s, flags=re.IGNORECASE)
     s = re.sub(r"\bdate\(\s*'now'\s*\)", "CURRENT_DATE::text", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bdatetime\(\s*'now'\s*,\s*'([^']+)'\s*\)", lambda m: f"(NOW() - INTERVAL '{m.group(1)}')::text", s, flags=re.IGNORECASE)
     s = re.sub(r"\bdatetime\(\s*'now'\s*\)", "NOW()::text", s, flags=re.IGNORECASE)
+    s = re.sub(r"\blast_insert_rowid\s*\(\s*\)", "LASTVAL()", s, flags=re.IGNORECASE)
     s = re.sub(r"\bBLOB\b", "BYTEA", s)
     if re.search(r"\bINSERT\s+OR\s+IGNORE\b", str(sql), re.IGNORECASE):
         if "ON CONFLICT" not in s.upper():

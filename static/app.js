@@ -2171,12 +2171,49 @@ async function render_admin(el){
   const fact = (k,v)=>`<div style="min-width:150px"><div class="muted tiny">${esc(k)}</div><b>${esc(v||'-')}</b></div>`;
   el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), '')}
     <div class="grid kpi-row" style="margin-bottom:16px">${kpi('Plan',plan.name||'-','setting')}${kpi('Users',(d.users||[]).length,'users')}${kpi('Branches',(d.branches||[]).length,'file')}${kpi('Gateway',gw.name||'Not set','finance')}</div>
-    ${panel('Plan & subscription', `<div style="display:flex;gap:20px;flex-wrap:wrap">${fact('Plan',plan.name)}${fact('Plan code',plan.code||plan.plan_code)}${fact('Status',sub.status)}${fact('Renews',sub.current_period_end||sub.renewal_date)}${fact('Gateway',gw.provider||gw.name)}${fact('Gateway mode',gw.mode)}${fact('Public key',gw.public_key_masked)}${fact('Secret set',gw.secret_key_set?'yes':'no')}</div>`)}
+    ${panel('Plan & subscription', `<div style="display:flex;gap:20px;flex-wrap:wrap">${fact('Plan',plan.name)}${fact('Plan code',plan.code||plan.plan_code)}${fact('Status',sub.status)}${fact('Renews',sub.current_period_end||sub.renewal_date)}${fact('Gateway',gw.provider||gw.name)}${fact('Gateway mode',gw.mode)}${fact('Public key',gw.public_key_masked)}${fact('Secret set',gw.secret_key_set?'yes':'no')}</div>
+      <div class="cta-row" style="margin-top:14px"><button class="mini-btn primary" id="sub-upgrade">Choose / upgrade plan</button><button class="mini-btn secondary" id="sub-gateway">Configure payment gateway</button></div>`)}
     ${panel('Users', table(d.users,['id','username','full_name','email','role','status'],'No users.'), '', '')}
     ${panel('Branches', table(d.branches,['id','name','code','city','country','status'],'No branches.'), '', '')}
-    ${panel('Plans', table(d.plans,['id','name','code','price_monthly','status'],'No plans.'), '', '')}
-    ${panel('Subscription invoices', table(d.subscription_invoices,['id','invoice_no','amount','currency','status','created_at'],'No subscription invoices.'), '', '')}
+    ${panel('Plans', table(d.plans,['id','name','code','price_monthly','max_users','max_branches','max_orders_per_month','status'],'No plans.'), '', '')}
+    ${panel('Subscription invoices', table((d.subscription_invoices||[]).map(i=>({...i, actions:i.status==='paid'?'Paid':(i.status==='pending_payment'?'Verify':`Pay ${esc(i.id)}`)})),['id','invoice_no','amount','currency','status','created_at','actions'],'No subscription invoices.', (r,c)=>c==='actions'&&r.actions!=='Paid'?`<button class="mini-btn ${r.actions==='Verify'?'secondary':''} sub-pay" data-invoice="${esc(r.id)}" data-verify="${r.actions==='Verify'?'1':'0'}" data-txref="${esc(r.tx_ref||'')}" data-amount="${esc(r.amount)}" data-currency="${esc(r.currency)}">${esc(r.actions)}</button>`:cellFor(c,r[c])))}
     ${panel('Audit trail', table(d.audits,['id','username','action','created_at'],'No audit events.'), '', '')}`;
+
+  const upgradeBtn = $('#sub-upgrade', el);
+  if(upgradeBtn) upgradeBtn.onclick = () => {
+    const plans = (d.plans||[]).filter(p=>p.status!=='inactive');
+    showModal('Choose a plan', `<form id="f-plan-choose" class="form-grid">
+      <div><label>Plan</label><select name="plan_id" required>${plans.map(p=>`<option value="${esc(p.id)}" ${String(p.id)===String(plan.id)?'selected':''}>${esc(p.name)} · ${esc(p.currency||'USD')} ${esc(p.price_monthly)}/mo</option>`).join('')}</select></div>
+      <div class="form-cols"><div><label>Billing cycle</label><select name="billing_cycle"><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></div><div><label>Currency (optional)</label><input name="currency" value="${esc(plan.currency||'USD')}"></div></div>
+      <div class="muted tiny">An invoice will be created; pay it below to activate the plan.</div>
+      <div class="form-actions"><button type="submit" class="primary">Create invoice</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div><div id="f-plan-msg" class="small"></div></form>`);
+    const f=$('#f-plan-choose'); if(f) f.onsubmit=async ev=>{ ev.preventDefault(); const msg=$('#f-plan-msg'); try{ const r=await api('/api/billing/subscription/invoice',{method:'POST',body:JSON.stringify(readFormData(f))}); hideModal(); toast('Invoice created'); render_admin(el); }catch(e){ if(msg){msg.textContent=e.message;msg.className='small error';} } };
+  };
+  const gwBtn = $('#sub-gateway', el);
+  if(gwBtn) gwBtn.onclick = () => {
+    showModal('Payment gateway', `<form id="f-gateway" class="form-grid">
+      <div class="form-cols"><div><label>Provider</label><select name="provider"><option value="flutterwave" ${gw.provider==='flutterwave'?'selected':''}>Flutterwave</option></select></div><div><label>Mode</label><select name="mode"><option value="test" ${gw.mode==='test'?'selected':''}>Test</option><option value="live" ${gw.mode==='live'?'selected':''}>Live</option></select></div></div>
+      <div><label>Public key</label><input name="public_key" value="${esc(gw.public_key||'')}"></div>
+      <div><label>Secret key</label><input name="secret_key" type="password" placeholder="${gw.secret_key_set?'******** (leave blank to keep)':'Enter secret key'}"></div>
+      <div class="form-cols"><div><label>Encryption key</label><input name="encryption_key" type="password" placeholder="Optional"></div><div><label>Webhook secret</label><input name="webhook_secret" type="password" placeholder="Optional"></div></div>
+      <div><label>Redirect URL (optional)</label><input name="redirect_url" placeholder="${location.origin}/"></div>
+      <div class="form-actions"><button type="submit" class="primary">Save gateway</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div><div id="f-gateway-msg" class="small"></div></form>`);
+    const f=$('#f-gateway'); if(f) f.onsubmit=async ev=>{ ev.preventDefault(); const msg=$('#f-gateway-msg'); try{ const data=readFormData(f); const cfg={}; if(data.redirect_url) cfg.redirect_url=data.redirect_url; delete data.redirect_url; data.config=cfg; await api('/api/billing/gateway',{method:'POST',body:JSON.stringify(data)}); hideModal(); toast('Gateway saved'); render_admin(el); }catch(e){ if(msg){msg.textContent=e.message;msg.className='small error';} } };
+  };
+  $$('.sub-pay', el).forEach(b=>b.onclick=async()=>{
+    const invoice=b.getAttribute('data-invoice');
+    const isVerify=b.getAttribute('data-verify')==='1';
+    try{
+      if(isVerify){
+        const r=await api('/api/billing/subscription/verify',{method:'POST',body:JSON.stringify({invoice_id:Number(invoice),tx_ref:b.getAttribute('data-txref')||''})});
+        toast(r.message||'Verification complete'); render_admin(el);
+      } else {
+        const r=await api('/api/billing/subscription/pay/flutterwave',{method:'POST',body:JSON.stringify({invoice_id:Number(invoice), redirect_url:location.origin+'/'+location.pathname+'#admin'})});
+        if(r.payment_link||r.redirect_url||r.link){ toast('Redirecting to payment...'); location.href=r.payment_link||r.redirect_url||r.link; }
+        else { showModal('Payment', `<div class="panel"><div class="panel-body">${esc(JSON.stringify(r))}</div></div>`); }
+      }
+    }catch(e){ toast(e.message,'error'); }
+  });
 }
 
 async function render_pss_channels(el){
