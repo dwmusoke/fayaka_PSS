@@ -675,6 +675,26 @@ CREATE TABLE IF NOT EXISTS document_activity (
   FOREIGN KEY(share_id) REFERENCES document_shares(id)
 );
 
+CREATE TABLE IF NOT EXISTS authority_messages (
+  id SERIAL PRIMARY KEY,
+  tenant_id INTEGER NOT NULL,
+  message_type TEXT NOT NULL,
+  reference TEXT NOT NULL,
+  flight_id INTEGER,
+  flight_no TEXT,
+  flight_date TEXT,
+  recipient TEXT,
+  direction TEXT DEFAULT 'outbound',
+  status TEXT DEFAULT 'draft',
+  payload TEXT NOT NULL,
+  error TEXT,
+  sent_at TEXT,
+  created_by INTEGER,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(tenant_id, reference)
+);
+
 CREATE TABLE IF NOT EXISTS tenant_branding (
   tenant_id SERIAL PRIMARY KEY,
   company_name TEXT,

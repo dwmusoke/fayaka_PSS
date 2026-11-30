@@ -226,6 +226,91 @@ async function manageDocument(id, onDone, focus){
   $$('[data-share-revoke]').forEach(b=>b.onclick=async()=>{ if(!confirm('Revoke this share link?')) return; try{ await api('/api/shares/'+b.getAttribute('data-share-revoke'),{method:'DELETE'}); toast('Share revoked'); manageDocument(id,onDone,'shares'); }catch(err){ toast(err.message,'error'); } });
   if(focus==='shares'){ const s=document.getElementById('doc-shares'); if(s) s.scrollIntoView({behavior:'smooth',block:'center'}); }
 }
+async function render_authority_messages(el){
+  const meta = viewMeta['authority-messages'] || ['Authority Messages','','Airline PSS'];
+  let kind = '', status = '';
+  const doRender = async ()=>{
+    const qs = new URLSearchParams();
+    if(kind) qs.set('type', kind);
+    if(status) qs.set('status', status);
+    let d = {messages:[]}, flights = [];
+    try{
+      d = await api('/api/messages' + (qs.toString()?'?'+qs:''));
+      flights = ((await api('/api/pss/flights?limit=200').catch(()=>({}))).flights)||[];
+    }catch(err){
+      el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]), '')}<div class="panel"><div class="panel-body error">${esc(err.message||String(err))}</div></div>`;
+      return;
+    }
+    const rows = Array.isArray(d.messages)?d.messages:[];
+    const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Reference</th><th>Type</th><th>Flight</th><th>Date</th><th>Recipient</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
+      <td><a class="id-link" href="#" data-msg-view="${esc(r.id)}">${esc(r.reference)}</a></td>
+      <td><span class="badge info">${esc(String(r.message_type||'').toUpperCase())}</span></td>
+      <td>${esc(r.flight_no||'-')}</td><td>${esc((r.flight_date||'').slice(0,10)||'-')}</td>
+      <td>${esc(r.recipient||'-')}</td><td>${statusBadge(r.status||'draft')}</td>
+      <td>${esc((r.created_at||'').slice(0,16))}</td>
+      <td><div class="actions-cell">
+        <button class="mini-btn secondary" data-msg-view="${esc(r.id)}">View</button>
+        <button class="mini-btn" data-msg-download="${esc(r.id)}">Download</button>
+        ${(r.status||'draft')==='draft'?`<button class="mini-btn" data-msg-send="${esc(r.id)}">Mark sent</button>`:''}
+        <button class="mini-btn danger" data-msg-delete="${esc(r.id)}">Delete</button>
+      </div></td>
+    </tr>`).join('')}</tbody></table></div>` : `<div class="empty">No authority messages generated yet.</div>`;
+    el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]), `<button class="mini-btn primary" id="msg-generate">+ Generate message</button> <button class="mini-btn secondary" id="msg-refresh">Refresh</button>`)}
+      <div class="panel"><div class="panel-head"><h3>Message queue</h3><span class="badge info">${rows.length}</span>
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="msg-kind" class="form-input" style="width:150px"><option value="">All types</option>${['pnl','adl','ssim','pnrgov','paxlst'].map(x=>`<option value="${x}"${x===kind?' selected':''}>${x.toUpperCase()}</option>`).join('')}</select>
+          <select id="msg-status" class="form-input" style="width:130px"><option value="">All status</option>${['draft','sent'].map(x=>`<option value="${x}"${x===status?' selected':''}>${x}</option>`).join('')}</select>
+          <button class="mini-btn secondary" id="msg-filter">Filter</button>
+        </div>
+      </div><div class="panel-body">${body}</div></div>`;
+    $('#msg-generate',el).onclick = ()=>generateMessage(flights, doRender);
+    $('#msg-refresh',el).onclick = ()=>doRender();
+    $('#msg-filter',el).onclick = ()=>{ kind=$('#msg-kind',el).value; status=$('#msg-status',el).value; doRender(); };
+    $$('[data-msg-view]',el).forEach(b=>b.onclick=()=>viewMessage(b.getAttribute('data-msg-view')));
+    $$('[data-msg-download]',el).forEach(b=>b.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/messages/${b.getAttribute('data-msg-download')}/download`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); });
+    $$('[data-msg-send]',el).forEach(b=>b.onclick=async()=>{ if(!confirm('Mark this message as sent?')) return; try{ await api('/api/messages/'+b.getAttribute('data-msg-send')+'/send',{method:'POST',body:'{}'}); toast('Message marked sent'); doRender(); }catch(err){ toast(err.message,'error'); } });
+    $$('[data-msg-delete]',el).forEach(b=>b.onclick=async()=>{ if(!confirm('Delete this message?')) return; try{ await api('/api/messages/'+b.getAttribute('data-msg-delete'),{method:'DELETE'}); toast('Message deleted'); doRender(); }catch(err){ toast(err.message,'error'); } });
+  };
+  await doRender();
+}
+async function viewMessage(id){
+  try{
+    const d = await api('/api/messages/'+id);
+    const m = d.message||{};
+    showModal(`${esc(m.reference||'Message')}`, `<div class="panel"><div class="panel-body"><div class="doc-cols"><div>${kv('Type',String(m.message_type||'').toUpperCase())}${kv('Flight',m.flight_no||'-')}${kv('Date',m.flight_date||'-')}</div><div>${kv('Status',m.status||'draft')}${kv('Recipient',m.recipient||'-')}${kv('Created',m.created_at||'-')}</div></div><h4 class="doc-section-title">Message payload</h4><pre class="msg-payload">${esc(m.payload||'')}</pre></div></div>`);
+  }catch(err){ toast(err.message,'error'); }
+}
+async function generateMessage(flights, onDone){
+  showModal('', `<div class="form-shell"><div class="form-modal-hero"><div class="form-hero-mark">MSG</div><div><h3>Generate authority message</h3><p>Create a draft from flight and passenger data.</p></div></div>
+    <form id="f-msg-generate" class="professional-form">
+      <section class="form-section"><div class="form-section-head"><span class="form-section-num">1</span><h4>Message details</h4><span class="form-section-line"></span></div>
+        <div class="form-section-grid">
+          <div class="form-field"><label>Message type <span class="req">*</span></label><select name="message_type" id="msg-type">${['pnl','adl','ssim','pnrgov','paxlst'].map(x=>`<option value="${x}">${x.toUpperCase()}</option>`).join('')}</select></div>
+          <div class="form-field" id="msg-flight-wrap"><label>Flight <span class="req">*</span></label><select name="flight_id">${flights.map(f=>`<option value="${esc(f.id)}">${esc(f.flight_no||'Flight '+f.id)} · ${esc(f.flight_date||'')} ${esc(f.origin||'')}-${esc(f.destination||'')}</option>`).join('')||'<option value="">No flights</option>'}</select></div>
+          <div class="form-field" id="msg-from-wrap" style="display:none"><label>From date</label><input name="date_from" type="date"></div>
+          <div class="form-field" id="msg-to-wrap" style="display:none"><label>To date</label><input name="date_to" type="date"></div>
+          <div class="form-field"><label>Recipient</label><input name="recipient" placeholder="Authority / station"></div>
+        </div>
+      </section>
+      <div class="form-sticky-actions"><div class="muted tiny">Messages are saved as drafts; transmission is manual.</div><div class="cta-row"><button type="button" class="mini-btn ghost" data-action="modal-close">Cancel</button><button type="submit" class="mini-btn primary">Generate</button></div></div>
+      <div id="f-msg-msg" class="small form-error"></div>
+    </form>
+  </div>`);
+  const card = $('#modal .modal-card'); if(card) card.classList.add('form-modal-card');
+  const head = $('#modal .modal-head'); if(head) head.style.display = 'none';
+  const typeSel = document.getElementById('msg-type');
+  const toggle = ()=>{ const ssim = typeSel.value==='ssim'; const fw=document.getElementById('msg-flight-wrap'); const a=document.getElementById('msg-from-wrap'); const b=document.getElementById('msg-to-wrap'); if(fw) fw.style.display=ssim?'none':''; if(a) a.style.display=ssim?'':'none'; if(b) b.style.display=ssim?'':'none'; };
+  if(typeSel) typeSel.onchange = toggle; toggle();
+  const form = document.getElementById('f-msg-generate');
+  if(form) form.onsubmit = async ev=>{
+    ev.preventDefault();
+    const msg = document.getElementById('f-msg-msg');
+    try{
+      await api('/api/messages/generate',{method:'POST',body:JSON.stringify(readFormData(form))});
+      hideModal(); toast('Message generated'); if(onDone) onDone();
+    }catch(err){ if(msg){ msg.textContent=err.message; msg.className='small form-error'; } else toast(err.message,'error'); }
+  };
+}
 function badgeForTicket(st){
   if(st==='ticketed') return '<span class="badge good">ticketed</span>';
   if(st==='ticketing_pending') return '<span class="badge warn">pending</span>';
@@ -343,6 +428,7 @@ const viewMeta = {
   'pss-aftersales': ['After Sales / Reputation','Service cases, complaints, feedback and satisfaction tracking','Airline PSS'],
   'pss-eticket-tracker': ['E-ticketing Tracker','Ticket issuance status, stock and trace events per PNR','Airline PSS'],
   'pss-ticket-status': ['Ticket Status','Instant, issued, flown, no-show and other ticket lifecycle states','Airline PSS'],
+  'authority-messages': ['Authority Messages','PNL, ADL, SSIM and authority passenger feeds with delivery tracking','Airline PSS'],
   'pss-workspace': ['Partner Workspace','Agency, office and station context with live bookings','Airline PSS'],
   'pss-partner-users': ['Partner Logins','Travel-agency and airport desk user accounts','Airline PSS'],
   'partner-reports': ['Partner Reports','Agency login, booking and settlement performance','Airline PSS'],
@@ -1847,8 +1933,8 @@ const ROLE_VIEWS = {
   super_admin: '*',
   airline_admin: '*',
   airline_accountant: ['dashboard','finance','invoicing','credit-notes','payments','revenue','refunds','coupons','vouchers','bank-accounts','bank-transactions','reconciliations','bills','expenses','journals','unused-tickets','fare-optimization','analytics','documents','shares','loyalty','tasks','notifications'],
-  airline_reservations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-checkins','pss-stock','agency-wallet','pss-eticket-tracker','pss-ticket-status','pss-agencies','pss-direct','pss-charters','pss-charter-flights','unused-tickets','fare-optimization','dispatch','crm','travelers','documents','shares','tasks','notifications','analytics','revenue'],
-  airline_operations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-charters','pss-charter-flights','seat-hold','pss-checkins','pss-weather','pss-airport-docs','disruptions','dispatch','pss-ticket-status','pss-trace','documents','shares','tasks','notifications','intelligence','analytics','revenue'],
+  airline_reservations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-checkins','pss-stock','agency-wallet','pss-eticket-tracker','pss-ticket-status','authority-messages','pss-agencies','pss-direct','pss-charters','pss-charter-flights','unused-tickets','fare-optimization','dispatch','crm','travelers','documents','shares','tasks','notifications','analytics','revenue'],
+  airline_operations: ['dashboard','pss-overview','pss-flights','flight-inventory','pss-bookings','pss-charters','pss-charter-flights','seat-hold','pss-checkins','pss-weather','pss-airport-docs','disruptions','dispatch','pss-ticket-status','authority-messages','pss-trace','documents','shares','tasks','notifications','intelligence','analytics','revenue'],
   agency_admin: ['pss-workspace','pss-bookings','agency-wallet','crm','finance','invoicing','credit-notes','payments','estimates','documents','shares','tasks','notifications'],
   agency_agent: ['pss-workspace','pss-bookings','agency-wallet','crm','finance','invoicing','credit-notes','payments','estimates','documents','shares','tasks','notifications'],
   viewer: ['dashboard','analytics']

@@ -30,6 +30,7 @@ from db import init_db, db, q, now_iso, log_audit, get_conn, seed_pss, USING_POS
 from ingest import scan_and_import_air
 from air_parser import parse_air_text
 from documents import build_pdf, branding_from_row
+from messaging import build_message
 
 ROOT = os.path.dirname(__file__)
 STATIC_DIR = os.path.join(ROOT, 'static')
@@ -204,15 +205,15 @@ ROLE_API = {
                              '/api/setup/fare-optimization', '/api/automation/run', '/api/documents',
                              '/api/shares', '/api/tasks', '/api/notifications', '/api/session', '/api/logout'),
     'airline_reservations': ('/api/dashboard', '/api/analytics', '/api/revenue/', '/api/reports/', '/api/global-search', '/api/orders',
-                             '/api/customers', '/api/travelers', '/api/pss/', '/api/documents',
-                                                            '/api/shares', '/api/tasks', '/api/notifications', '/api/session', '/api/logout',
+                              '/api/customers', '/api/travelers', '/api/pss/', '/api/documents', '/api/messages',
+                                                             '/api/shares', '/api/tasks', '/api/notifications', '/api/session', '/api/logout',
                                '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
                                '/api/setup/pss-weather', '/api/automation/run'),
     'airline_operations': ('/api/dashboard', '/api/analytics', '/api/revenue/', '/api/reports/', '/api/global-search', '/api/pss/',
                             '/api/orders', '/api/travelers', '/api/tasks', '/api/notifications',
                                                           '/api/documents', '/api/session', '/api/logout',
-                                                             '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
-                               '/api/setup/pss-weather', '/api/automation/run'),
+                                                              '/api/setup/unused-tickets', '/api/setup/fare-optimization', '/api/setup/disruptions',
+                                '/api/setup/pss-weather', '/api/automation/run', '/api/messages'),
     'agency_admin': ('/api/session', '/api/logout', '/api/dashboard', '/api/reports/', '/api/agency/search',
                      '/api/pss/partner-workspace',
                      '/api/pss/partner-clients', '/api/pss/partner-bookings/', '/api/pss/partner-payments/',
@@ -1565,6 +1566,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_share_create(tenant_id, user_id)
             if path.startswith('/api/shares/') and method in ('PUT', 'PATCH', 'DELETE'):
                 return self.api_share_mutate(tenant_id, path.rsplit('/', 1)[-1], user_id, method)
+            if path == '/api/messages' and method == 'GET':
+                return self.api_messages_list(tenant_id, qs)
+            if path == '/api/messages/generate' and method == 'POST':
+                return self.api_message_generate(tenant_id, user_id)
+            if path.startswith('/api/messages/') and path.endswith('/send') and method == 'POST':
+                return self.api_message_send(tenant_id, path.split('/')[3], user_id)
+            if path.startswith('/api/messages/') and path.endswith('/download') and method == 'GET':
+                return self.api_message_download(tenant_id, path.split('/')[3], qs)
+            if path.startswith('/api/messages/') and method in ('GET', 'DELETE'):
+                return self.api_message_mutate(tenant_id, path.rsplit('/', 1)[-1], user_id, method)
             if path == '/api/branding' and method == 'GET':
                 return self.api_branding_get(tenant_id)
             if path == '/api/branding' and method == 'POST':
@@ -4520,6 +4531,78 @@ class Handler(BaseHTTPRequestHandler):
                            data.get('title') or row.get('title'), user_id)
             log_audit(conn, tenant_id, user_id, 'update', 'document', did, {'title': fields.get('title') or row.get('title')})
         return self._json({'ok': True})
+
+    def api_messages_list(self, tenant_id, qs):
+        kind = (qs.get('type') or [''])[0].strip()
+        status = (qs.get('status') or [''])[0].strip()
+        sql = "SELECT * FROM authority_messages WHERE tenant_id=?"
+        args = [tenant_id]
+        if kind:
+            sql += " AND message_type=?"; args.append(kind)
+        if status:
+            sql += " AND status=?"; args.append(status)
+        sql += " ORDER BY id DESC LIMIT 300"
+        with db() as conn:
+            rows = q(conn, sql, args)
+        return self._json({'messages': rows})
+
+    def api_message_generate(self, tenant_id, user_id):
+        data = read_json(self)
+        try:
+            with db() as conn:
+                built = build_message(conn, tenant_id, data.get('message_type'),
+                                      flight_id=self._oid(data.get('flight_id')) or None,
+                                      date_from=(data.get('date_from') or '').strip() or None,
+                                      date_to=(data.get('date_to') or '').strip() or None,
+                                      recipient=(data.get('recipient') or '').strip() or None)
+                ts = now_iso()
+                cur = conn.execute("""INSERT INTO authority_messages
+                    (tenant_id,message_type,reference,flight_id,flight_no,flight_date,recipient,direction,status,payload,created_by,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,'outbound','draft',?,?,?,?)""",
+                    (tenant_id, built['message_type'], built['reference'], self._oid(data.get('flight_id')) or None,
+                     built.get('flight_no'), built.get('flight_date'), built.get('recipient'), built['payload'],
+                     user_id, ts, ts))
+                mid = int(cur.lastrowid)
+                self._activity(conn, tenant_id, 'authority_message', mid, 'message_generated',
+                               f"{built['message_type']} {built['reference']}", user_id)
+                log_audit(conn, tenant_id, user_id, 'generate', 'authority_message', mid, {'reference': built['reference']})
+            return self._json({'ok': True, 'message_id': mid, 'reference': built['reference']})
+        except ValueError as e:
+            return self._json({'error': str(e)}, 400)
+
+    def api_message_mutate(self, tenant_id, mid, user_id, method):
+        mid = self._oid(mid)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM authority_messages WHERE id=? AND tenant_id=?", (mid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Message not found'}, 404)
+            if method == 'GET':
+                return self._json({'message': row})
+            conn.execute("DELETE FROM authority_messages WHERE id=? AND tenant_id=?", (mid, tenant_id))
+            log_audit(conn, tenant_id, user_id, 'delete', 'authority_message', mid, {'reference': row.get('reference')})
+        return self._json({'ok': True})
+
+    def api_message_send(self, tenant_id, mid, user_id):
+        mid = self._oid(mid)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM authority_messages WHERE id=? AND tenant_id=?", (mid, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Message not found'}, 404)
+            conn.execute("UPDATE authority_messages SET status='sent', sent_at=?, updated_at=? WHERE id=? AND tenant_id=?",
+                         (now_iso(), now_iso(), mid, tenant_id))
+            self._activity(conn, tenant_id, 'authority_message', mid, 'message_sent', row.get('reference'), user_id)
+            log_audit(conn, tenant_id, user_id, 'send', 'authority_message', mid, {'reference': row.get('reference')})
+        return self._json({'ok': True})
+
+    def api_message_download(self, tenant_id, mid, qs):
+        mid = self._oid(mid)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM authority_messages WHERE id=? AND tenant_id=?", (mid, tenant_id), one=True)
+        if not row:
+            return self._json({'error': 'Message not found'}, 404)
+        fname = f"{row.get('reference') or 'message'}.txt"
+        return self._send((row.get('payload') or '').encode('utf-8'), 200, 'text/plain; charset=utf-8',
+                          {'Content-Disposition': f'attachment; filename="{fname}"'})
 
     def api_shares_list(self, tenant_id):
         with db() as conn:
