@@ -5636,61 +5636,90 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("UPDATE pss_bookings SET " + ','.join(f + '=?' for f in fields) + ",updated_at=? WHERE id=? AND tenant_id=?",
                              vals + [now_iso(), bid, tenant_id])
                 return self._json({'ok': True})
-            fid = self._oid(data.get('flight_id'))
-            flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (fid, tenant_id), one=True)
-            if not flight:
-                return self._json({'error': 'Flight not found'}, 400)
-            # Hard gate: consult published inventory availability for this flight/POS/subclass.
-            # Falls back to pss_flights.available_seats when no inventory row exists (backward compatible).
+            # Multi-segment counter booking: accept flight_ids[] (outbound+inbound),
+            # fall back to single flight_id for backward compatibility.
+            flight_ids = data.get('flight_ids') or []
+            if isinstance(flight_ids, (str, int)):
+                flight_ids = [flight_ids]
+            flight_ids = [self._oid(x) for x in flight_ids if self._oid(x)]
+            if not flight_ids and data.get('flight_id'):
+                flight_ids = [self._oid(data.get('flight_id'))]
+            if not flight_ids:
+                return self._json({'error': 'flight_id or flight_ids required'}, 400)
+            name = (data.get('passenger_name') or '').strip()
+            if not name:
+                return self._json({'error': 'passenger_name required'}, 400)
+            trip_type = str(data.get('trip_type') or 'oneway').lower()
+            if trip_type in ('return', 'round_trip', 'round-trip'):
+                trip_type = 'roundtrip'
             pos = 'ALL'
             cid = data.get('channel_id')
             if cid:
                 ch = q(conn, "SELECT code FROM pss_channels WHERE id=? AND tenant_id=?", (self._oid(cid), tenant_id), one=True)
                 if ch and ch.get('code'):
                     pos = ch['code']
-            subclass = str(data.get('fare_class') or flight.get('fare_class') or 'Y').upper()
-            if subclass not in ('Y','J','F'):
+            subclass = str(data.get('fare_class') or 'Y').upper()
+            if subclass not in ('Y', 'J', 'F'):
                 subclass = 'ALL'
-            inv = q(conn, """SELECT available FROM pss_inventory_availability
-                             WHERE tenant_id=? AND flight_id=? AND pos=? AND pos_subclass=?
-                             ORDER BY published_at DESC LIMIT 1""",
-                    (tenant_id, fid, pos, subclass), one=True)
-            if inv is not None and int(inv.get('available') or 0) <= 0:
-                return self._json({'error': 'No seats available for this flight/POS/subclass'}, 400)
-            reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-1, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>0",
-                                    (now_iso(), fid, tenant_id))
-            if reserved.rowcount < 1:
-                return self._json({'error': 'No seats available on this flight'}, 400)
-            name = (data.get('passenger_name') or '').strip()
-            if not name:
-                return self._json({'error': 'passenger_name required'}, 400)
-            fare = float(data.get('fare_amount') or flight.get('base_fare') or 0)
-            taxes = float(data.get('taxes') or 0)
-            total = float(data.get('total_amount') or (fare + taxes))
             pnr = (data.get('pnr') or self._psn('')).upper().replace('-', '')[:6]
-            cur = data.get('currency') or flight.get('currency') or 'USD'
-            conn.execute("""INSERT INTO pss_bookings(tenant_id,pnr,flight_id,passenger_name,passenger_type,contact_email,contact_phone,channel_id,airport_code,fare_class,fare_amount,taxes,total_amount,currency,ticket_status,payment_status,booking_status,created_by,created_at,updated_at,dob,gender,nationality,passport_no,passport_expiry,passport_country,title,segments_json,ssr_codes,special_requests)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unissued','pending','confirmed',?,?,?, ?,?,?,?,?,?,?,?,?,?)""",
-                         (tenant_id, pnr, fid, name, data.get('passenger_type') or 'ADT', data.get('contact_email'),
-                          data.get('contact_phone'), self._oid(data.get('channel_id')), data.get('airport_code') or flight.get('origin'),
-                          data.get('fare_class') or 'Y', fare, taxes, total, cur, user_id, now_iso(), now_iso(),
-                          data.get('dob'), data.get('gender'), data.get('nationality'), data.get('passport_no'),
-                          data.get('passport_expiry'), data.get('passport_country'), data.get('title'),
-                          data.get('segments_json'), data.get('ssr_codes'), data.get('special_requests')))
-            bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
-            self._seed_tax_lines(conn, tenant_id, bid, {'taxes': taxes, 'currency': cur})
+            itinerary_id = os.urandom(8).hex()
             trace_id = self._new_trace_id()
             agency_id = (sess or {}).get('agency_id')
-            conn.execute("UPDATE pss_bookings SET trace_id=?, booking_source=COALESCE(booking_source,'counter'), agency_id=COALESCE(agency_id,?) WHERE id=? AND tenant_id=?",
-                         (trace_id, agency_id, bid, tenant_id))
+            booking_ids = []
+            conn.execute("SAVEPOINT counter_book")
+            try:
+                for idx, fid in enumerate(flight_ids):
+                    flight = q(conn, "SELECT * FROM pss_flights WHERE id=? AND tenant_id=?", (fid, tenant_id), one=True)
+                    if not flight:
+                        raise ValueError('Flight not found')
+                    inv = q(conn, """SELECT available FROM pss_inventory_availability
+                                     WHERE tenant_id=? AND flight_id=? AND pos=? AND pos_subclass=?
+                                     ORDER BY published_at DESC LIMIT 1""",
+                            (tenant_id, fid, pos, subclass), one=True)
+                    if inv is not None and int(inv.get('available') or 0) <= 0:
+                        raise ValueError('No seats available for this flight/POS/subclass')
+                    reserved = conn.execute("UPDATE pss_flights SET available_seats=available_seats-1, updated_at=? WHERE id=? AND tenant_id=? AND available_seats>0",
+                                            (now_iso(), fid, tenant_id))
+                    if reserved.rowcount < 1:
+                        raise ValueError('No seats available on this flight')
+                    fare = float(data.get('fare_amount') or flight.get('base_fare') or 0)
+                    taxes = float(data.get('taxes') or 0)
+                    total = float(data.get('total_amount') or (fare + taxes))
+                    cur = data.get('currency') or flight.get('currency') or 'USD'
+                    row_pnr = pnr if idx == 0 else f"{pnr}-{idx+1}"
+                    conn.execute("""INSERT INTO pss_bookings(tenant_id,pnr,trip_pnr,flight_id,passenger_name,passenger_type,
+                                    contact_email,contact_phone,channel_id,airport_code,fare_class,fare_amount,taxes,total_amount,
+                                    currency,ticket_status,payment_status,booking_status,created_by,created_at,updated_at,dob,gender,
+                                    nationality,passport_no,passport_expiry,passport_country,title,segments_json,ssr_codes,special_requests,
+                                    booking_source,trace_id,itinerary_id,trip_type,segment_index,agency_id)
+                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unissued','pending','confirmed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,'counter',?,?,?,?)""",
+                                 (tenant_id, row_pnr, pnr, fid, name, data.get('passenger_type') or 'ADT',
+                                  data.get('contact_email'), data.get('contact_phone'), self._oid(data.get('channel_id')),
+                                  data.get('airport_code') or flight.get('origin'), data.get('fare_class') or 'Y',
+                                  fare, taxes, total, cur, user_id, now_iso(), now_iso(), data.get('dob'), data.get('gender'),
+                                  data.get('nationality'), data.get('passport_no'), data.get('passport_expiry'),
+                                  data.get('passport_country'), data.get('title'), data.get('segments_json'),
+                                  data.get('ssr_codes'), data.get('special_requests'), trace_id, itinerary_id,
+                                  trip_type, idx, agency_id))
+                    bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+                    booking_ids.append(bid)
+                    self._seed_tax_lines(conn, tenant_id, bid, {'taxes': taxes, 'currency': cur})
+                conn.execute("RELEASE SAVEPOINT counter_book")
+            except Exception as exc:
+                conn.execute("ROLLBACK TO SAVEPOINT counter_book")
+                conn.execute("RELEASE SAVEPOINT counter_book")
+                return self._json({'error': str(exc)}, 400)
+            bid = booking_ids[0]
             self._activity(conn, tenant_id, 'pss_booking', bid, 'booking_created', f"PNR {pnr}", user_id)
-            self._trace(conn, tenant_id, 'counter', 'pss_booking', bid, 'booking_created', user_id, f"PNR {pnr}", trace_id, self)
+            self._trace(conn, tenant_id, 'counter', 'pss_booking', bid, 'booking_created', user_id,
+                        f"PNR {pnr} · {len(booking_ids)} segment(s)", trace_id, self)
             try:
                 self._erp_sync_pss_booking(conn, tenant_id, bid, actor=user_id or 'counter', source='counter')
             except Exception:
                 self._log_exception(Exception('erp sync booking failed'))
-            log_audit(conn, tenant_id, user_id, 'create', 'pss_booking', bid, {'pnr': pnr})
-        return self._json({'ok': True, 'booking_id': bid, 'pnr': pnr})
+            log_audit(conn, tenant_id, user_id, 'create', 'pss_booking', bid, {'pnr': pnr, 'segments': len(booking_ids)})
+        return self._json({'ok': True, 'booking_id': bid, 'booking_ids': booking_ids, 'pnr': pnr,
+                           'trip_pnr': pnr, 'itinerary_id': itinerary_id, 'segments': len(booking_ids)})
 
     def api_pss_booking_detail(self, tenant_id, bid, sess=None):
         bid = self._oid(bid)
@@ -7017,6 +7046,8 @@ class Handler(BaseHTTPRequestHandler):
         if not flight_ids or not passengers:
             return self._json({'error': 'Select at least one flight and one passenger'}, 400)
         trip = (data.get('trip_type') or 'oneway').lower()
+        if trip in ('return', 'round_trip', 'round-trip'):
+            trip = 'roundtrip'
         cabin = (data.get('cabin') or 'Y').upper()
         multiplier = self._portal_cabin_multiplier(cabin)
         web_channel = None
@@ -7444,48 +7475,60 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({'error': 'Charter request not found'}, 404)
             charter_no = data.get('charter_no') or self._psn('CF')
             total = float(data.get('total_amount') or req.get('quoted_amount') or 0)
-            conn.execute("""INSERT INTO pss_charter_flights(tenant_id,charter_no,request_id,flight_no,origin,destination,flight_date,dep_time,arr_time,aircraft,seats,charterer,contract_no,total_amount,currency,status,created_by,created_at,updated_at)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled',?,?,?)""",
-                         (tenant_id, charter_no, rid, data.get('flight_no') or charter_no, data.get('origin') or req.get('origin'),
-                          data.get('destination') or req.get('destination'), data.get('flight_date') or req.get('flight_date'),
-                          data.get('dep_time'), data.get('arr_time'), data.get('aircraft') or req.get('aircraft_type'),
-                          data.get('seats') or req.get('pax_count'), req.get('client_name'), data.get('contract_no'),
-                          total, req.get('currency') or 'USD', user_id, now_iso(), now_iso()))
-            cid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
-            conn.execute("UPDATE pss_charter_requests SET status='confirmed', updated_at=? WHERE id=? AND tenant_id=?", (now_iso(), rid, tenant_id))
-            pnr = (data.get('pnr') or charter_no).upper().replace('-', '')[:6]
             cur = req.get('currency') or 'USD'
             ts = now_iso()
-            segment = {'flight_no': data.get('flight_no') or charter_no,
-                       'origin': data.get('origin') or req.get('origin'),
-                       'destination': data.get('destination') or req.get('destination'),
-                       'flight_date': data.get('flight_date') or req.get('flight_date'),
-                       'dep_time': data.get('dep_time'), 'arr_time': data.get('arr_time'),
-                       'aircraft': data.get('aircraft') or req.get('aircraft_type')}
-            conn.execute("""INSERT INTO pss_bookings(tenant_id,pnr,passenger_name,contact_email,contact_phone,airport_code,
-                            fare_amount,total_amount,currency,ticket_status,payment_status,booking_status,booking_source,
-                            charter_id,charter_no,segments_json,created_by,created_at,updated_at)
-                            VALUES (?,?,?,?,?,?,?,?,?,'unissued','pending','confirmed','charter',?,?,?,?,?,?)""",
-                         (tenant_id, pnr, req.get('client_name'), req.get('contact_email'), req.get('contact_phone'),
-                          segment.get('origin'), total, total, cur, rid, charter_no,
-                          json.dumps([segment], default=str), user_id, ts, ts))
-            bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+            # Optional segments[] lets charter carry outbound+inbound/multi-leg.
+            segments = data.get('segments')
+            if not isinstance(segments, list) or not segments:
+                segments = [{
+                    'flight_no': data.get('flight_no') or charter_no,
+                    'origin': data.get('origin') or req.get('origin'),
+                    'destination': data.get('destination') or req.get('destination'),
+                    'flight_date': data.get('flight_date') or req.get('flight_date'),
+                    'dep_time': data.get('dep_time'), 'arr_time': data.get('arr_time'),
+                    'aircraft': data.get('aircraft') or req.get('aircraft_type'),
+                }]
+            pnr = (data.get('pnr') or charter_no).upper().replace('-', '')[:6]
+            itinerary_id = os.urandom(8).hex()
             trace_id = self._new_trace_id()
-            conn.execute("UPDATE pss_bookings SET trace_id=? WHERE id=? AND tenant_id=?", (trace_id, bid, tenant_id))
+            charter_ids, booking_ids = [], []
+            for idx, seg in enumerate(segments):
+                conn.execute("""INSERT INTO pss_charter_flights(tenant_id,charter_no,request_id,flight_no,origin,destination,flight_date,dep_time,arr_time,aircraft,seats,charterer,contract_no,total_amount,currency,status,created_by,created_at,updated_at)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'scheduled',?,?,?)""",
+                             (tenant_id, charter_no if idx == 0 else f"{charter_no}-{idx+1}", rid,
+                              seg.get('flight_no') or charter_no, seg.get('origin') or req.get('origin'),
+                              seg.get('destination') or req.get('destination'), seg.get('flight_date') or req.get('flight_date'),
+                              seg.get('dep_time'), seg.get('arr_time'), seg.get('aircraft') or req.get('aircraft_type'),
+                              seg.get('seats') or req.get('pax_count'), req.get('client_name'), data.get('contract_no'),
+                              total, cur, user_id, ts, ts))
+                cid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+                charter_ids.append(cid)
+                row_pnr = pnr if idx == 0 else f"{pnr}-{idx+1}"
+                conn.execute("""INSERT INTO pss_bookings(tenant_id,pnr,trip_pnr,passenger_name,contact_email,contact_phone,airport_code,
+                                fare_amount,total_amount,currency,ticket_status,payment_status,booking_status,booking_source,
+                                charter_id,charter_no,segments_json,created_by,created_at,updated_at,trace_id,itinerary_id,trip_type,segment_index)
+                                VALUES (?,?,?,?,?,?,?,?,?,?,'unissued','pending','confirmed','charter',?,?,?,?,?,?,?,?,?,?)""",
+                             (tenant_id, row_pnr, pnr, req.get('client_name'), req.get('contact_email'), req.get('contact_phone'),
+                              seg.get('origin') or req.get('origin'), total, total, cur, rid, charter_no,
+                              json.dumps([seg], default=str), user_id, ts, ts, trace_id, itinerary_id, 'oneway', idx))
+                bid = q(conn, "SELECT last_insert_rowid() v", (), one=True)['v']
+                booking_ids.append(bid)
+                try:
+                    ticket = self._pss_next_ticket(conn, tenant_id, None, seg.get('origin') or req.get('origin'))
+                    if ticket:
+                        conn.execute("UPDATE pss_bookings SET ticket_number=?,ticket_status='issued',issue_date=?,issued_by=?,updated_at=? WHERE id=? AND tenant_id=?",
+                                     (ticket, _today(), user_id, ts, bid, tenant_id))
+                except Exception:
+                    pass
+            conn.execute("UPDATE pss_charter_requests SET status='confirmed', updated_at=? WHERE id=? AND tenant_id=?", (ts, rid, tenant_id))
             try:
-                ticket = self._pss_next_ticket(conn, tenant_id, None, data.get('origin') or req.get('origin'))
-                if ticket:
-                    conn.execute("UPDATE pss_bookings SET ticket_number=?,ticket_status='issued',issue_date=?,issued_by=?,updated_at=? WHERE id=? AND tenant_id=?",
-                                 (ticket, _today(), user_id, ts, bid, tenant_id))
+                self._erp_sync_pss_booking(conn, tenant_id, booking_ids[0], actor=user_id or 'charter', source='charter')
             except Exception:
                 pass
-            try:
-                self._erp_sync_pss_booking(conn, tenant_id, bid, actor=user_id or 'charter', source='charter')
-            except Exception:
-                pass
-            self._doc_audit(conn, tenant_id, 'booking-confirmation', pnr, bid, pnr, 'charter_confirmed', user_id or 'charter', trace_id, {'charter_no': charter_no})
-            self._trace(conn, tenant_id, 'charter', 'pss_charter_flight', cid, 'charter_confirmed', user_id, charter_no, trace_id, self)
-        return self._json({'ok': True, 'charter_id': cid, 'charter_no': charter_no, 'booking_id': bid, 'pnr': pnr})
+            self._doc_audit(conn, tenant_id, 'booking-confirmation', pnr, booking_ids[0], pnr, 'charter_confirmed', user_id or 'charter', trace_id, {'charter_no': charter_no, 'segments': len(segments)})
+            self._trace(conn, tenant_id, 'charter', 'pss_charter_flight', charter_ids[0], 'charter_confirmed', user_id, charter_no, trace_id, self)
+        return self._json({'ok': True, 'charter_id': charter_ids[0], 'charter_ids': charter_ids, 'charter_no': charter_no,
+                           'booking_id': booking_ids[0], 'booking_ids': booking_ids, 'pnr': pnr, 'segments': len(segments)})
 
     def api_pss_charter_status(self, tenant_id, user_id, rid, status):
         rid = self._oid(rid)
