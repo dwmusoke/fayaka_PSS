@@ -4161,6 +4161,17 @@ class Handler(BaseHTTPRequestHandler):
                            WHERE b.tenant_id=? AND b.id=?""", (tenant_id, eid), one=True)
             if not b:
                 return {}
+            # Charter and some manual bookings store flight details in
+            # segments_json instead of a flight_id join — fill blanks from it.
+            if not b.get('flight_no') or not b.get('origin') or not b.get('destination'):
+                try:
+                    segs = json.loads(b.get('segments_json') or '[]') if isinstance(b.get('segments_json'), str) else (b.get('segments_json') or [])
+                except Exception:
+                    segs = []
+                seg = segs[0] if segs else {}
+                for key in ('flight_no', 'origin', 'destination', 'flight_date', 'dep_time', 'arr_time', 'aircraft'):
+                    if not b.get(key) and seg.get(key):
+                        b[key] = seg.get(key)
             airports = [a for a in [b.get('origin'), b.get('destination')] if a]
             marks = ','.join(['?'] * len(airports)) if airports else "''"
             adargs = [tenant_id] + airports

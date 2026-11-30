@@ -1105,10 +1105,14 @@ function docTable(head,rows){
 }
 async function fetchDocData(kind,id){
   const d = await api('/api/session'); const tid = d.session.tenant_id;
-  if(kind==='booking-confirmation'||kind==='itinerary'||kind==='journey-document'){
+  if(kind==='booking-confirmation'||kind==='itinerary'||kind==='journey-document'||kind==='eticket'){
     const b = await api(`/api/pss/bookings/${encodeURIComponent(id)}`);
     const cust = await api(`/api/customers/${encodeURIComponent(b.booking.customer_id||'')}`).catch(()=>({customer:{}}));
     return {booking:b.booking||b, customer:cust.customer||cust, payments:b.payments||[], checkins:b.checkins||[], events:b.events||[], tax_lines:b.tax_lines||[], tenant_id:tid};
+  }
+  if(kind==='boardingpass'){
+    const b = await api(`/api/pss/bookings/${encodeURIComponent(id)}`);
+    return {booking:b.booking||b, checkin:(b.checkins||[])[0]||{}, payments:b.payments||[], tenant_id:tid};
   }
   if(kind==='invoice'){
     const rows = (await api('/api/invoices')).invoices||[];
@@ -1510,6 +1514,44 @@ function docContent(kind,data,p){
       <h4 class="doc-section-title">Booking Reference</h4>
       ${docTable(['PNR','Ticket','Status'],[[data.booking?.pnr||'-',data.booking?.ticket_number||'Not issued',data.booking?.booking_status||'pending']])}
       <div class="doc-note">This charter quotation is prepared for the client named above. Acceptance converts to a confirmed booking.</div>`;
+    case 'eticket': {
+      const b = data.booking||data.pss_booking||{};
+      const segs = (()=>{ try{ return typeof b.segments_json==='string'?JSON.parse(b.segments_json||'[]'):(b.segments_json||[]); }catch(e){ return []; } })();
+      const seg = segs[0]||{};
+      const fl = seg.flight_no||b.flight_no||'-';
+      const origin = seg.origin||b.origin||'-';
+      const dest = seg.destination||b.destination||'-';
+      const fdate = seg.flight_date||b.flight_date||'-';
+      const dep = seg.dep_time||b.dep_time||'-';
+      const arr = seg.arr_time||b.arr_time||'-';
+      const cur = b.currency||'USD';
+      return `
+        <h4 class="doc-section-title">Electronic ticket</h4>
+        <div class="doc-cols">
+          <div style="flex:1">${kv('Passenger', b.passenger_name||'-')}${kv('PNR / locator', b.pnr||'-')}${kv('Ticket number', b.ticket_number||'Not issued')}</div>
+          <div style="flex:1">${kv('Ticket status', b.ticket_status||'unissued')}${kv('Payment status', b.payment_status||'pending')}${kv('Booking status', b.booking_status||'confirmed')}</div>
+        </div>
+        <h4 class="doc-section-title">Flight / route</h4>
+        ${docTable(['Flight','Route','Date','Departure','Arrival','Class','Seat'],[[fl, origin+' → '+dest, fdate, dep, arr, b.fare_class||'Y', b.seat_no||'-']])}
+        ${segs.length>1?`<h4 class="doc-section-title">Additional segments</h4>${docTable(['Flight','Route','Date','Dep','Arr'],segs.slice(1).map(s=>[s.flight_no||'-',(s.origin||'')+' → '+(s.destination||''),s.flight_date||'-',s.dep_time||'-',s.arr_time||'-']))}`:''}
+        <h4 class="doc-section-title">Fare & charges</h4>
+        ${docTable(['Description','Amount'],[['Fare',moneyDoc(b.fare_amount,cur)],['Taxes & fees',moneyDoc(b.taxes,cur)],['Total',moneyDoc(b.total_amount,cur)]])}
+        <div class="doc-note">Ticket ${esc(b.ticket_number||'not issued')} · PNR ${esc(b.pnr||'-')}. Keep this document for your records.</div>`;
+    }
+    case 'boardingpass': {
+      const b = data.booking||data.pss_booking||{};
+      const ci = data.checkin||data.pss_checkin||{};
+      const segs = (()=>{ try{ return typeof b.segments_json==='string'?JSON.parse(b.segments_json||'[]'):(b.segments_json||[]); }catch(e){ return []; } })();
+      const seg = segs[0]||{};
+      return `
+        <h4 class="doc-section-title">Boarding pass</h4>
+        <div class="doc-cols">
+          <div style="flex:1">${kv('Passenger', b.passenger_name||'-')}${kv('Flight', seg.flight_no||b.flight_no||'-')}${kv('PNR', b.pnr||'-')}</div>
+          <div style="flex:1">${kv('Route', (seg.origin||b.origin||'-')+' → '+(seg.destination||b.destination||'-'))}${kv('Date', seg.flight_date||b.flight_date||'-')}${kv('Boarding', seg.dep_time||b.dep_time||'-')}</div>
+        </div>
+        ${docTable(['Seat','Gate','Terminal','Class','Check-in'],[[ci.seat_no||b.seat_no||'-',ci.gate||b.gate||'-',ci.terminal||b.terminal||'-',b.fare_class||'Y',ci.status||'-']])}
+        <div class="doc-note">Present your boarding pass and a valid ID at the gate. Boarding time subject to change.</div>`;
+    }
   }
   return `<div class="empty">Document content not configured for ${esc(kind)}.</div>`;
 }
