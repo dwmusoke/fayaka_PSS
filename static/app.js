@@ -39,7 +39,7 @@ function showModal(title, html) {
   $('#modal-body').innerHTML = html;
   $('#modal').classList.remove('hidden');
 }
-function hideModal(){ $('#modal').classList.add('hidden'); }
+function hideModal(){ $('#modal').classList.add('hidden'); const card=$('#modal .modal-card'); if(card) card.classList.remove('doc-modal-card'); const mb=$('#modal-body'); if(mb) mb.classList.remove('doc-modal-body'); }
 
 function statusBadge(status){
   const s = String(status||'').toLowerCase();
@@ -1426,7 +1426,9 @@ async function renderDocument(kind,id,el){
     ${docBodyEnd()}
     ${docFooter(p)}
   </div>`;
-  showModal(esc(meta[0])+' #'+esc(no), `<div style="max-height:78vh;overflow:auto">${html}</div>`);
+  showModal(esc(meta[0])+' #'+esc(no), html);
+  const card = $('#modal .modal-card'); if(card) card.classList.add('doc-modal-card');
+  const mb = $('#modal-body'); if(mb) mb.classList.add('doc-modal-body');
 }
 function docShareBar(kind,id,p,no,meta,shareUrl){
   const title = `${p.name||'Fayaka'} ${meta?.[0]||'Document'} #${no||id}`;

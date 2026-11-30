@@ -411,6 +411,9 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f7f9fc; border
   .checkin-passenger { padding: 12px; gap: 10px; }
   .checkin-facts { grid-template-columns: 1fr; }
 }
+.modal-card.doc-modal-card { width: min(1080px, 96vw); max-height: 92vh; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.modal-card.doc-modal-card .modal-head { padding: 16px 22px; margin: 0; flex: 0 0 auto; }
+.doc-modal-body { max-height: none !important; overflow-y: auto !important; padding: 0; }
 .doc-wrap { max-width: 1080px; margin: 0 auto; }
 .doc-body { padding: 24px 28px; line-height: 1.55; }
 .doc-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 4px; }
@@ -424,11 +427,11 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f7f9fc; border
 .doc-amount { margin-top: 16px; padding: 16px; background: linear-gradient(135deg, var(--soft-2), var(--soft)); border: 1px solid var(--line); border-radius: 12px; text-align: right; color: var(--text); }
 .doc-amount-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .7px; }
 .doc-amount-value { font-size: 20px; font-weight: 800; color: var(--text); margin-top: 4px; }
-.doc-table { width: 100%; border-collapse: separate; border-spacing: 0; margin-top: 8px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.doc-table-head { font-size: 9px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); text-align: left; padding: 10px 12px; background: var(--soft-2); border-bottom: 1px solid var(--line); font-weight: 800; }
+.doc-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.doc-table-head { font-size: 9px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); text-align: left; padding: 10px 12px; background: var(--soft-2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-weight: 800; }
 .doc-table-cell { font-size: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); vertical-align: top; }
 .doc-table tbody tr:nth-child(even) { background: var(--soft-2); }
-.doc-table tbody tr:last-child .doc-table-cell { border-bottom: 0; }
+.doc-table tbody tr:last-child .doc-table-cell { border-bottom: 1px solid var(--line); }
 .doc-foot { background: var(--soft-2); border-top: 1px solid var(--line); padding: 14px 22px; border-radius: 0 0 14px 14px; font-size: 10px; color: var(--muted); text-align: center; }
 @media (max-width: 720px) { .doc-cols { grid-template-columns: 1fr; gap: 10px; } .doc-body { padding: 18px; } }
 .logo-panel { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
