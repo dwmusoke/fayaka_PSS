@@ -321,10 +321,11 @@
             <div class="portal-field"><label>From</label><input id="c-origin" placeholder="KLA" /></div>
             <div class="portal-field"><label>To</label><input id="c-dest" placeholder="DXB" /></div>
             <div class="portal-field"><label>Date</label><input id="c-date" type="date" /></div>
-            <div class="portal-field"><label>Passengers</label><input id="c-pax" type="number" min="1" value="20" /></div>
+            <div class="portal-field"><label>Passengers</label><input id="c-pax" type="number" min="1" value="1" oninput="renderCharterPax()" /></div>
             <div class="portal-field"><label>Aircraft (optional)</label><input id="c-aircraft" placeholder="A320" /></div>
           </div>
-          <label class="muted">Requirements</label><textarea id="c-notes" rows="3" style="width:100%;box-sizing:border-box"></textarea>
+          <div style="margin-top:12px"><label class="muted">Passenger names & details</label><div id="charter-pax-list" style="margin-top:8px"></div></div>
+          <label class="muted" style="display:block;margin-top:12px">Requirements</label><textarea id="c-notes" rows="3" style="width:100%;box-sizing:border-box"></textarea>
           <div style="margin-top:12px"><button class="portal-btn" onclick="submitCharter()">Request charter quote</button></div>
           <div id="charter-msg" class="muted" style="margin-top:10px"></div>
         </div>
@@ -384,7 +385,7 @@
     </div>
   </div>
   <script src="/config.js?v=20261123h" onerror="window.__portalFatal&&window.__portalFatal('config.js failed to load')"></script>
-  <script src="/portal.js?v=20261130b" onerror="window.__portalFatal&&window.__portalFatal('portal.js failed to load (network/MIME/CSP)')"></script>
+  <script src="/portal.js?v=20261130c" onerror="window.__portalFatal&&window.__portalFatal('portal.js failed to load (network/MIME/CSP)')"></script>
   <script type="text/plain" id="portal-inline-backup">
     window.__portalUnusedInlineGuard = true;
     const parts = location.pathname.split('/').filter(Boolean);

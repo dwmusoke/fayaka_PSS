@@ -168,6 +168,7 @@ function setTrip(t){
   if(t==='multicity' && !multi.children.length) addSegment();
   multi.classList.toggle('hidden', t!=='multicity');
   document.getElementById('simple-search').classList.toggle('hidden', t==='multicity');
+  if(t==='charter') renderCharterPax();
 }
 
 function changePax(kind, delta){
@@ -643,15 +644,39 @@ async function submitBooking(){
   }catch(e){ msg.textContent=e.message; msg.classList.remove('hidden'); }
 }
 
+function renderCharterPax(){
+  const box = document.getElementById('charter-pax-list');
+  if(!box) return;
+  const count = Math.max(1, Math.min(50, parseInt(document.getElementById('c-pax')?.value||'1',10)||1));
+  const existing = Array.from(box.querySelectorAll('.charter-pax-row')).map(r=>({
+    full_name:r.querySelector('.cp-name')?.value||'', type:r.querySelector('.cp-type')?.value||'ADT',
+    doc_no:r.querySelector('.cp-doc')?.value||'', dob:r.querySelector('.cp-dob')?.value||'', nationality:r.querySelector('.cp-nat')?.value||''
+  }));
+  box.innerHTML = Array.from({length:count},(_,i)=>{
+    const p = existing[i] || {};
+    return `<div class="charter-pax-row pax-row" style="margin-bottom:8px">
+      <div class="portal-field"><label>Passenger ${i+1} name</label><input class="cp-name" placeholder="Full name" value="${esc(p.full_name||'')}" /></div>
+      <div class="portal-field"><label>Type</label><select class="cp-type"><option ${p.type==='ADT'?'selected':''}>ADT</option><option ${p.type==='CHD'?'selected':''}>CHD</option><option ${p.type==='INF'?'selected':''}>INF</option></select></div>
+      <div class="portal-field"><label>Document no</label><input class="cp-doc" value="${esc(p.doc_no||'')}" /></div>
+      <div class="portal-field"><label>DOB</label><input class="cp-dob" type="date" value="${esc(p.dob||'')}" /></div>
+      <div class="portal-field"><label>Nationality</label><input class="cp-nat" maxlength="3" placeholder="UGA" value="${esc(p.nationality||'')}" /></div>
+    </div>`;
+  }).join('');
+}
 async function submitCharter(){
   const msg = document.getElementById('charter-msg');
+  const passengers = Array.from(document.querySelectorAll('#charter-pax-list .charter-pax-row')).map(r=>({
+    full_name:r.querySelector('.cp-name')?.value.trim()||'', type:r.querySelector('.cp-type')?.value||'ADT',
+    doc_no:r.querySelector('.cp-doc')?.value.trim()||'', dob:r.querySelector('.cp-dob')?.value||'', nationality:r.querySelector('.cp-nat')?.value.trim().toUpperCase()||''
+  })).filter(p=>p.full_name || p.doc_no);
   try{
     const r = await api('/api/portal/charter',{method:'POST',body:JSON.stringify({
       tenant:document.getElementById('c-tenant').value, client_name:document.getElementById('c-client').value.trim(),
       email:document.getElementById('c-email').value.trim(), phone:document.getElementById('c-phone').value.trim(),
       origin:document.getElementById('c-origin').value.trim().toUpperCase(), destination:document.getElementById('c-dest').value.trim().toUpperCase(),
       flight_date:document.getElementById('c-date').value, pax_count:document.getElementById('c-pax').value,
-      aircraft_type:document.getElementById('c-aircraft').value.trim(), requirements:document.getElementById('c-notes').value.trim()})});
+      aircraft_type:document.getElementById('c-aircraft').value.trim(), requirements:document.getElementById('c-notes').value.trim(),
+      passengers})});
     msg.innerHTML = `<div class="success">Charter request <b>${esc(r.request_no)}</b> received. Our charter team will quote shortly. Trace: ${esc(r.trace_id)}</div>`;
   }catch(e){ msg.innerHTML = `<div class="error">${esc(e.message)}</div>`; }
 }

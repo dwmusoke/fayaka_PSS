@@ -7556,50 +7556,63 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'error': 'Unknown airline portal'}, 404)
         if not data.get('client_name'):
             return self._json({'error': 'client_name required'}, 400)
-        try:
-            with db() as conn:
-                request_no = self._psn('CHR')
-                trace_id = self._new_trace_id()
-                cur = conn.execute("""INSERT INTO pss_charter_requests(tenant_id,request_no,client_name,contact_email,contact_phone,
-                                origin,destination,flight_date,pax_count,aircraft_type,requirements,status,quoted_amount,currency,created_by,created_at,updated_at)
-                                VALUES (?,?,?,?,?,?,?,?,?,?,?,'new',0,?,NULL,?,?)""",
-                             (tenant['id'], request_no, data.get('client_name'), data.get('email'), data.get('phone'),
-                              data.get('origin'), data.get('destination'), data.get('flight_date'),
-                              data.get('pax_count'), data.get('aircraft_type'), data.get('requirements'),
-                               data.get('currency') or self._tenant_currency(conn, tenant['id']) or 'USD', now_iso(), now_iso()))
-                rid = cur.lastrowid or (q(conn, "SELECT id FROM pss_charter_requests WHERE tenant_id=? AND request_no=?", (tenant['id'], request_no), one=True) or {}).get('id')
-                if rid:
-                    self._trace(conn, tenant['id'], 'portal', 'pss_charter_request', rid, 'charter_requested',
-                                data.get('client_name'), f"{request_no} {data.get('origin')}-{data.get('destination')}", trace_id, self)
-                email = (data.get('email') or '').strip() or None
-                client = (data.get('client_name') or '').strip()
-                cid = None
-                try:
-                    if email:
-                        hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(email)=lower(?)", (tenant['id'], email), one=True)
-                        cid = hit['id'] if hit else None
-                    if not cid and client:
-                        hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(trim(COALESCE(name,'')))=lower(trim(?))",
-                                (tenant['id'], client), one=True)
-                        cid = hit['id'] if hit else None
-                    if not cid:
-                        cur = conn.execute("""INSERT INTO customers(tenant_id,type,name,company,email,phone,notes,created_at,source,source_ref)
-                                              VALUES (?,?,?,?,?,?,?,?, 'portal', ?)""",
-                                           (tenant['id'], 'B2B', client, client, email, data.get('phone'),
-                                            f"Charter request {request_no}", now_iso(), request_no))
-                        cid = cur.lastrowid
-                    else:
-                        conn.execute("""UPDATE customers SET email=COALESCE(email,?), phone=COALESCE(phone,?),
-                                        notes=COALESCE(NULLIF(notes,''), ?) WHERE id=? AND tenant_id=?""",
-                                     (email, data.get('phone'), f"Charter request {request_no}", cid, tenant['id']))
-                    if cid and rid:
-                        self._activity(conn, tenant['id'], 'customer', cid, 'charter_request',
-                                       f"{request_no} {client}", 'portal')
-                except Exception:
-                    pass
-            return self._json({'ok': True, 'request_no': request_no, 'trace_id': trace_id})
-        except Exception as e:
-            return self._json({'error': f'Charter request failed: {e}'}, 500)
+            try:
+                with db() as conn:
+                    request_no = self._psn('CHR')
+                    trace_id = self._new_trace_id()
+                    pax_list = data.get('passengers') if isinstance(data.get('passengers'), list) else []
+                    pax_list = [p for p in pax_list if isinstance(p, dict) and str(p.get('full_name') or p.get('name') or '').strip()]
+                    req_notes = str(data.get('requirements') or '').strip()
+                    if pax_list:
+                        lines = []
+                        for i, p in enumerate(pax_list, 1):
+                            nm = str(p.get('full_name') or p.get('name') or '').strip()
+                            bits = [nm, str(p.get('type') or 'ADT').strip()]
+                            if p.get('doc_no'): bits.append('Doc:'+str(p.get('doc_no')).strip())
+                            if p.get('dob'): bits.append('DOB:'+str(p.get('dob')).strip())
+                            if p.get('nationality'): bits.append('Nat:'+str(p.get('nationality')).strip().upper())
+                            lines.append(f"{i}. " + ' | '.join(bits))
+                        req_notes = (req_notes + '\n\nPassengers:\n' + '\n'.join(lines)).strip()
+                    cur = conn.execute("""INSERT INTO pss_charter_requests(tenant_id,request_no,client_name,contact_email,contact_phone,
+                                    origin,destination,flight_date,pax_count,aircraft_type,requirements,status,quoted_amount,currency,created_by,created_at,updated_at)
+                                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'new',0,?,NULL,?,?)""",
+                                 (tenant['id'], request_no, data.get('client_name'), data.get('email'), data.get('phone'),
+                                  data.get('origin'), data.get('destination'), data.get('flight_date'),
+                                  data.get('pax_count') or len(pax_list) or 0, data.get('aircraft_type'), req_notes,
+                                   data.get('currency') or self._tenant_currency(conn, tenant['id']) or 'USD', now_iso(), now_iso()))
+                    rid = cur.lastrowid or (q(conn, "SELECT id FROM pss_charter_requests WHERE tenant_id=? AND request_no=?", (tenant['id'], request_no), one=True) or {}).get('id')
+                    if rid:
+                        self._trace(conn, tenant['id'], 'portal', 'pss_charter_request', rid, 'charter_requested',
+                                    data.get('client_name'), f"{request_no} {data.get('origin')}-{data.get('destination')} pax={len(pax_list)}", trace_id, self)
+                    email = (data.get('email') or '').strip() or None
+                    client = (data.get('client_name') or '').strip()
+                    cid = None
+                    try:
+                        if email:
+                            hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(email)=lower(?)", (tenant['id'], email), one=True)
+                            cid = hit['id'] if hit else None
+                        if not cid and client:
+                            hit = q(conn, "SELECT id FROM customers WHERE tenant_id=? AND lower(trim(COALESCE(name,'')))=lower(trim(?))",
+                                    (tenant['id'], client), one=True)
+                            cid = hit['id'] if hit else None
+                        if not cid:
+                            cur = conn.execute("""INSERT INTO customers(tenant_id,type,name,company,email,phone,notes,created_at,source,source_ref)
+                                                  VALUES (?,?,?,?,?,?,?,?, 'portal', ?)""",
+                                               (tenant['id'], 'B2B', client, client, email, data.get('phone'),
+                                                f"Charter request {request_no}", now_iso(), request_no))
+                            cid = cur.lastrowid
+                        else:
+                            conn.execute("""UPDATE customers SET email=COALESCE(email,?), phone=COALESCE(phone,?),
+                                            notes=COALESCE(NULLIF(notes,''), ?) WHERE id=? AND tenant_id=?""",
+                                         (email, data.get('phone'), f"Charter request {request_no}", cid, tenant['id']))
+                        if cid and rid:
+                            self._activity(conn, tenant['id'], 'customer', cid, 'charter_request',
+                                           f"{request_no} {client}", 'portal')
+                    except Exception:
+                        pass
+                return self._json({'ok': True, 'request_no': request_no, 'trace_id': trace_id, 'passengers': len(pax_list)})
+            except Exception as e:
+                return self._json({'error': f'Charter request failed: {e}'}, 500)
 
     def api_portal_book(self):
         data = read_json(self)
