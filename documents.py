@@ -38,6 +38,28 @@ def _lines(text, width=92):
     return out or ([''] if text == '' else [text[:width]])
 
 
+def _wrap_width(text, max_width, font='Helvetica', size=8, c=None):
+    """Wrap text to fit within max_width points using reportlab stringWidth."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    text = str(text or '')
+    if not text:
+        return ['']
+    words = text.split()
+    out, line = [], ''
+    for word in words:
+        candidate = f"{line} {word}".strip()
+        if stringWidth(candidate, font, size) <= max_width or not line:
+            line = candidate
+        else:
+            out.append(line)
+            line = word
+    if line:
+        out.append(line)
+    # truncate any single over-wide token
+    out = [_fit(l, font, size, max_width, c) for l in out]
+    return out or ['']
+
+
 def _money(value, currency='USD'):
     try:
         return f"{currency} {float(value or 0):,.2f}"
@@ -363,7 +385,7 @@ def _header(c, branding, title, subtitle, continuation=False):
         c.rect(0, height - 32, width, 2, stroke=0, fill=1)
         c.setFillColor(colors.white)
         c.setFont('Helvetica-Bold', 9)
-        c.drawString(42, height - 19, str(branding.get('company_name') or 'Fayaka Airline'))
+        c.drawString(42, height - 19, _fit(str(branding.get('company_name') or 'Fayaka Airline'), 'Helvetica-Bold', 9, width - 42 - 42 - 270, c))
         c.setFillColor(colors.HexColor('#d7e3f0'))
         c.setFont('Helvetica', 8.5)
         label = f"{doc_title}  ·  {doc_sub}" if doc_sub else doc_title
@@ -392,7 +414,8 @@ def _header(c, branding, title, subtitle, continuation=False):
     c.setFillColor(colors.HexColor('#d7e3f0'))
     c.drawRightString(width - 42, height - 62, _fit(doc_sub, 'Helvetica', 8.5, 220, c))
 
-    info_max = max(90, width - 42 - t_w - x - 18)
+    # Reserve the right-hand 220pt subtitle zone so contact lines never overprint it
+    info_max = max(90, min(width - 42 - t_w - x - 18, (width - 42 - 224) - x))
     c.setFillColor(colors.white)
     c.setFont('Helvetica-Bold', 15)
     c.drawString(x, height - 44, _fit(branding.get('company_name') or 'Fayaka Airline', 'Helvetica-Bold', 15, info_max, c))
@@ -437,7 +460,8 @@ def _facts(c, y, facts, branding, title, subtitle):
         c.drawString(48, y, str(key))
         c.setFillColor(ink)
         c.setFont('Helvetica', 9)
-        c.drawString(205, y, str(value if value not in (None, '') else '-')[:95])
+        val = str(value if value not in (None, '') else '-')
+        c.drawString(205, y, _fit(val, 'Helvetica', 9, width - 42 - 205, c))
         y -= 19
     return y - 10
 
@@ -461,8 +485,9 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
     col_x = [42]
     for col in columns[:-1]:
         col_x.append(col_x[-1] + usable * col[1])
-    for (label, _), x in zip(columns, col_x):
-        c.drawString(x + 4, y - 12, str(label).upper())
+    for (label, cf), x in zip(columns, col_x):
+        cw = usable * cf - 8
+        c.drawString(x + 4, y - 12, _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c))
     y -= 26
     c.setFont('Helvetica', 8)
     c.setFillColor(colors.HexColor('#132238'))
@@ -472,7 +497,7 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
         return y - 18
     for row in rows:
         values = [str(row.get(col[0], '') or '') for col in columns]
-        wrapped = [_lines(v, max(12, int(95 * col[1])))[:3] for v, col in zip(values, columns)]
+        wrapped = [_wrap_width(v, usable * col[1] - 10, 'Helvetica', 8, c)[:3] for v, col in zip(values, columns)]
         height = max(len(w) for w in wrapped) * 12 + 10
         if y - height < 70:
             y = _new_page(c, branding, title, subtitle)
@@ -480,16 +505,18 @@ def _section(c, y, heading, rows, columns, branding, title, subtitle):
             c.rect(42, y - 18, usable, 20, stroke=0, fill=1)
             c.setFillColor(colors.white)
             c.setFont('Helvetica-Bold', 8)
-            for (label, _), x in zip(columns, col_x):
-                c.drawString(x + 4, y - 12, str(label).upper())
+            for (label, cf), x in zip(columns, col_x):
+                cw = usable * cf - 8
+                c.drawString(x + 4, y - 12, _fit(str(label).upper(), 'Helvetica-Bold', 8, cw, c))
             y -= 26
             c.setFont('Helvetica', 8)
             c.setFillColor(colors.HexColor('#132238'))
         c.setStrokeColor(colors.HexColor('#e4eaf2'))
         c.line(42, y + 4, width - 42, y + 4)
-        for lines, x in zip(wrapped, col_x):
+        for (lines, (label, cf), x) in zip(wrapped, columns, col_x):
+            cw = usable * cf - 8
             for i, line in enumerate(lines):
-                c.drawString(x + 4, y - i * 12, line[:120])
+                c.drawString(x + 4, y - i * 12, _fit(line, 'Helvetica', 8, cw, c))
         y -= height
     c.setStrokeColor(colors.HexColor('#e4eaf2'))
     c.line(42, y + 4, width - 42, y + 4)
@@ -619,11 +646,11 @@ def _boarding_card(c, y, branding, ci, bk, payload, bags=None, bcbp=None):
         c.drawString(fx, fy - 12, _fit(str(value if value not in (None, '') else '-'), 'Helvetica-Bold', 10.5, col_w - 12, c))
     c.setStrokeColor(accent)
     c.setDash(4, 3)
-    c.line(x + 12, top - 292, x + w - 12, top - 292)
+    c.line(x + 12, top - 288, x + w - 12, top - 288)
     c.setDash()
-    qr_size = 74
+    qr_size = 70
     qr_x = x + w - qr_size - 14
-    _qr(c, code, qr_x, bottom + 8, qr_size)
+    _qr(c, code, qr_x, bottom + 6, qr_size)
     # Linear barcode (Code 128) is omitted from the card interior to avoid
     # overlapping the BCBP text block and QR code. The QR code already encodes
     # the full BCBP payload for scanner use.
@@ -1081,7 +1108,7 @@ def build_pdf(kind, context, branding):
             ('PNR', bk.get('pnr')),
             ('E-ticket', bk.get('ticket_number')),
             ('Flight', bk.get('flight_no')),
-            ('Route', f"{bk.get('origin') or '-'} �+' {bk.get('destination') or '-'}"),
+            ('Route', f"{bk.get('origin') or '-'} - {bk.get('destination') or '-'}"),
             ('Date', bk.get('flight_date')),
             ('Departure / arrival', f"{bk.get('dep_time') or '-'} / {bk.get('arr_time') or '-'}"),
             ('Seat / class', f"{bk.get('seat_no') or '-'} / {bk.get('fare_class') or '-'}"),
