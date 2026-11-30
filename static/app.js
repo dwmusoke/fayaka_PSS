@@ -37,9 +37,10 @@ function toast(msg, type='ok'){
 function showModal(title, html) {
   $('#modal-title').textContent = title;
   $('#modal-body').innerHTML = html;
+  const head = $('#modal .modal-head'); if(head) head.style.display = '';
   $('#modal').classList.remove('hidden');
 }
-function hideModal(){ $('#modal').classList.add('hidden'); const card=$('#modal .modal-card'); if(card) card.classList.remove('doc-modal-card'); const mb=$('#modal-body'); if(mb) mb.classList.remove('doc-modal-body'); }
+function hideModal(){ $('#modal').classList.add('hidden'); const card=$('#modal .modal-card'); if(card){ card.classList.remove('doc-modal-card'); card.classList.remove('form-modal-card'); } const mb=$('#modal-body'); if(mb) mb.classList.remove('doc-modal-body'); }
 
 function statusBadge(status){
   const s = String(status||'').toLowerCase();
@@ -130,15 +131,27 @@ async function render_documents(el){
   await doRender();
 }
 async function uploadDocument(onDone){
-  showModal('Upload document', `<form id="f-doc-upload" class="form-grid">
-    <div><label>File *</label><input type="file" id="doc-upload-file" required></div>
-    <div id="doc-upload-info" class="small muted"></div>
-    <div class="form-cols"><div><label>Title *</label><input name="title" id="doc-upload-title" required></div><div><label>Category</label><input name="category" value="general"></div></div>
-    <div class="form-cols"><div><label>Linked entity</label><select name="entity_type">${['general','booking','invoice','payment','customer','traveler','order','pss_booking'].map(x=>`<option value="${x}">${x}</option>`).join('')}</select></div><div><label>Entity ID</label><input name="entity_id" type="number"></div></div>
-    <div><label>Visibility</label><select name="visibility"><option value="internal">internal</option><option value="public">public</option></select></div>
-    <div class="form-actions"><button type="submit" class="primary">Upload</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div>
-    <div id="f-doc-upload-msg" class="small"></div>
-  </form>`);
+  showModal('', `<div class="form-shell">
+    <div class="form-modal-hero"><div class="form-hero-mark">UP</div><div><h3>Upload document</h3><p>Add a branded travel file to your document library.</p></div></div>
+    <form id="f-doc-upload" class="professional-form">
+      <section class="form-section"><div class="form-section-head"><span class="form-section-num">1</span><h4>Choose a file</h4><span class="form-section-line"></span></div>
+        <div class="form-section-grid"><div class="form-field form-field-wide"><label>File <span class="req">*</span></label><input type="file" id="doc-upload-file" required><div class="field-hint">PDF, image or document. Stored securely in this tenant.</div><div id="doc-upload-info" class="small muted"></div></div></div>
+      </section>
+      <section class="form-section"><div class="form-section-head"><span class="form-section-num">2</span><h4>Document details</h4><span class="form-section-line"></span></div>
+        <div class="form-section-grid">
+          <div class="form-field"><label>Title <span class="req">*</span></label><input name="title" id="doc-upload-title" required></div>
+          <div class="form-field"><label>Category</label><input name="category" value="general"><div class="field-hint">e.g. travel, invoice, identity</div></div>
+          <div class="form-field"><label>Linked entity</label><select name="entity_type">${['general','booking','invoice','payment','customer','traveler','order','pss_booking'].map(x=>`<option value="${x}">${x}</option>`).join('')}</select></div>
+          <div class="form-field"><label>Entity ID</label><input name="entity_id" type="number"><div class="field-hint">Optional record this document belongs to.</div></div>
+          <div class="form-field"><label>Visibility</label><select name="visibility"><option value="internal">internal</option><option value="public">public</option></select></div>
+        </div>
+      </section>
+      <div class="form-sticky-actions"><div class="muted tiny">Fields marked * are required</div><div class="cta-row"><button type="button" class="mini-btn ghost" data-action="modal-close">Cancel</button><button type="submit" class="mini-btn primary">Upload document</button></div></div>
+      <div id="f-doc-upload-msg" class="small form-error"></div>
+    </form>
+  </div>`);
+  const card = $('#modal .modal-card'); if(card) card.classList.add('form-modal-card');
+  const head = $('#modal .modal-head'); if(head) head.style.display = 'none';
   const form=document.getElementById('f-doc-upload'); if(!form) return;
   const fileInput=document.getElementById('doc-upload-file');
   fileInput.onchange=()=>{
@@ -625,6 +638,69 @@ function schemaPayload(form,schema){
     if(s.type==='number' && data[s.name]==='') delete data[s.name];
   });
   return data;
+}
+const FORM_SECTION_RULES = [
+  {label:'Identity & reference', test:n=>/(^|_)(no|code|ref|name|title|pnr|username|subject)$/.test(n) || ['name','title','full_name','display_name','subject','pnr'].includes(n)},
+  {label:'People & linked records', test:n=>/(customer_id|traveler_id|order_id|booking_id|flight_id|agency_id|account_id|invoice_id|branch_id|document_id|supplier|client|recipient|passenger|contact_email|contact_phone|email|phone)$/.test(n)},
+  {label:'Dates & validity', test:n=>/(_at$|_date$|^date$|_until$|expiry|tktl|dob$|issued$|^valid)/.test(n)},
+  {label:'Amounts & currency', test:n=>/(amount|total|subtotal|tax|price|fee|balance|discount|commission|currency|fare|cost|value|rate)$/.test(n)},
+  {label:'Classification & status', test:n=>/(status|type|method|visibility|permission|category|channel|class|mode|role)$/.test(n)},
+  {label:'Notes & details', test:n=>/(notes|description|remarks|special|address|content|terms|requirements|json)/.test(n)}
+];
+function fieldHint(name){
+  const n = String(name||'').toLowerCase();
+  if(/(customer_id|traveler_id|order_id|booking_id|invoice_id|flight_id|document_id)$/.test(n)) return 'Link to an existing record in this workspace.';
+  if(/_no$|number$/.test(n) && !/_id$/.test(n)) return 'Leave blank to generate automatically.';
+  if(n==='currency') return 'Currency used for all amounts on this record.';
+  if(/amount|total|subtotal|tax|fee|price|fare|balance/.test(n)) return 'Numeric value. Taxes may be applied automatically.';
+  if(/date|_at$|until|expiry|tktl|dob|issued/.test(n)) return 'Use YYYY-MM-DD format.';
+  if(n==='status') return 'Current workflow state for this record.';
+  if(n==='visibility') return 'Controls who can view this record.';
+  if(n==='notes'||n==='description') return 'Optional context for your team.';
+  return '';
+}
+function buildProfessionalForm(schema, formId, submitLabel){
+  const used = new Set(), groups = [];
+  FORM_SECTION_RULES.forEach(rule=>{
+    const fields = schema.filter(s=>s.type!=='hidden' && !used.has(s.name) && rule.test(s.name));
+    if(fields.length){ groups.push({label:rule.label, fields}); fields.forEach(f=>used.add(f.name)); }
+  });
+  const rest = schema.filter(s=>s.type!=='hidden' && !used.has(s.name));
+  if(rest.length) groups.push({label:'Additional details', fields:rest});
+  const hidden = schema.filter(s=>s.type==='hidden').map(s=>schemaControl(s)).join('');
+  const sections = groups.map((g,i)=>`<section class="form-section">
+    <div class="form-section-head"><span class="form-section-num">${i+1}</span><h4>${esc(g.label)}</h4><span class="form-section-line"></span></div>
+    <div class="form-section-grid">${g.fields.map(s=>{
+      const hint = fieldHint(s.name);
+      return `<div class="form-field${s.type==='textarea'?' form-field-wide':''}">
+        <label>${fieldLabel(s.name)}${s.required?' <span class="req">*</span>':''}</label>
+        ${schemaControl(s)}
+        ${hint?`<div class="field-hint">${esc(hint)}</div>`:''}
+      </div>`;
+    }).join('')}</div>
+  </section>`).join('');
+  return `<form id="${esc(formId)}" class="professional-form">${hidden}${sections}
+    <div class="form-sticky-actions"><div class="muted tiny">Fields marked * are required</div><div class="cta-row"><button type="button" class="mini-btn ghost" data-action="modal-close">Cancel</button><button type="submit" class="mini-btn primary">${esc(submitLabel||'Create')}</button></div></div>
+    <div id="f-form-msg" class="small form-error"></div>
+  </form>`;
+}
+async function showProfessionalCreate(name, meta, schema, submit){
+  const b = await getBranding().catch(()=>({}));
+  const logo = b.logo_data ? `<img src="${esc(b.logo_data)}" class="form-hero-logo" alt="logo">` : `<div class="form-hero-mark">${esc((b.logo_text||(b.company_name||'FA')).slice(0,2).toUpperCase())}</div>`;
+  const label = (CREATE_LABELS[name] || `New ${meta[0]||name}`);
+  showModal('', `<div class="form-shell">
+    <div class="form-modal-hero">${logo}<div><h3>${esc(label)}</h3><p>${esc(meta[1]||'Create a new record in your workspace.')}</p></div></div>
+    ${buildProfessionalForm(schema, `f-create-${name}`, 'Create record')}
+  </div>`);
+  const card = $('#modal .modal-card'); if(card) card.classList.add('form-modal-card');
+  const head = $('#modal .modal-head'); if(head) head.style.display = 'none';
+  const form = document.getElementById(`f-create-${name}`);
+  if(form) form.onsubmit = async ev=>{
+    ev.preventDefault();
+    const msg = document.getElementById('f-form-msg');
+    try{ await submit(schemaPayload(form,schema)); hideModal(); toast('Created'); }
+    catch(err){ if(msg){ msg.textContent=err.message; msg.className='small form-error'; } else toast(err.message,'error'); }
+  };
 }
 const STATUS_ACTIVE = ['active','inactive'];
 const STATUS_DOC = ['draft','issued','posted','void','cancelled'];
@@ -1173,9 +1249,10 @@ async function renderList(name, el, pageArg){
     newBtn.onclick = ()=>{
       const schema = (cfgFor(name).fields||[]);
       if(!schema.length){ toast('No create form is configured for this view','error'); return; }
-      showModal(`New ${meta[0]}`, `<form id="f-create-${name}" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`);
-      const form = document.querySelector(`#f-create-${name}`);
-      if(form) form.onsubmit = async (ev)=>{ ev.preventDefault(); try{ await api(createPath,{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); renderList(name,el); }catch(err){ toast(err.message,'error'); } };
+      showProfessionalCreate(name, meta, schema, async payload=>{
+        await api(createPath,{method:'POST',body:JSON.stringify(payload)});
+        renderList(name,el);
+      });
     };
   });
   const statusActions={'post':'posted','approve':'approved','match':'matched','reconcile':'reconciled','deactivate':'inactive','cancel':'cancelled'};
