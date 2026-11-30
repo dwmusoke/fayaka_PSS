@@ -1547,10 +1547,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_documents_list(tenant_id, qs)
             if path == '/api/documents' and method == 'POST':
                 return self.api_document_create(tenant_id, user_id)
+            if path.startswith('/api/documents/') and path.endswith('/activity') and method == 'GET':
+                return self.api_document_activity(tenant_id, path.split('/')[3])
             if path.startswith('/api/documents/') and path.endswith('/download') and method == 'GET':
                 return self.api_document_download(tenant_id, path.split('/')[3], qs)
+            if path.startswith('/api/documents/') and method == 'GET' and path.count('/') == 3:
+                return self.api_document_detail(tenant_id, path.split('/')[3])
             if path.startswith('/api/documents/') and method in ('PUT', 'DELETE'):
-                return self.api_document_mutate(tenant_id, path.rsplit('/', 1)[-1], method)
+                return self.api_document_mutate(tenant_id, path.rsplit('/', 1)[-1], user_id, method)
             if path == '/api/shares' and method == 'GET':
                 return self.api_shares_list(tenant_id)
             if path == '/api/shares' and method == 'POST':
@@ -4348,11 +4352,13 @@ class Handler(BaseHTTPRequestHandler):
         with db() as conn:
             if search:
                 like = f"%{search}%"
-                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,created_at
+                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,uploaded_by,created_at,updated_at,
+                                  (CASE WHEN file_data IS NOT NULL THEN 1 ELSE 0 END) has_file
                                   FROM documents WHERE tenant_id=? AND (title LIKE ? OR file_name LIKE ? OR CAST(id AS TEXT) LIKE ? OR CAST(entity_id AS TEXT) LIKE ? OR category LIKE ?)
                                   ORDER BY id DESC LIMIT 500""", (tenant_id, like, like, like, like, like))
             else:
-                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,created_at
+                rows = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,uploaded_by,created_at,updated_at,
+                                  (CASE WHEN file_data IS NOT NULL THEN 1 ELSE 0 END) has_file
                                   FROM documents WHERE tenant_id=? ORDER BY id DESC LIMIT 500""", (tenant_id,))
         return self._json({'documents': rows})
 
@@ -4377,8 +4383,8 @@ class Handler(BaseHTTPRequestHandler):
                                 int(data.get('size') or (len(file_data) if file_data else 0)),
                                 data.get('visibility') or 'internal', user_id, ts, ts))
             did = cur.lastrowid
-            self._activity(conn, tenant_id, data.get('entity_type') or 'general', self._oid(data.get('entity_id')),
-                           'document_uploaded', data.get('title') or '', user_id)
+            self._activity(conn, tenant_id, 'document', did, 'document_uploaded',
+                           f"{data.get('title') or ''} · {data.get('file_name') or ''}", user_id)
             log_audit(conn, tenant_id, user_id, 'upload', 'document', did, {'title': data.get('title')})
         return self._json({'ok': True, 'document_id': did})
 
@@ -4395,16 +4401,78 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(payload, 200, row.get('mime_type') or 'application/octet-stream',
                           {'Content-Disposition': f'{disp}; filename="{fname}"'})
 
-    def api_document_mutate(self, tenant_id, did, method):
+    def api_document_detail(self, tenant_id, did):
         did = self._oid(did)
         with db() as conn:
+            doc = q(conn, """SELECT id,entity_type,entity_id,title,category,file_name,mime_type,size,visibility,uploaded_by,created_at,updated_at,
+                             (CASE WHEN file_data IS NOT NULL THEN 1 ELSE 0 END) has_file
+                             FROM documents WHERE id=? AND tenant_id=?""", (did, tenant_id), one=True)
+            if not doc:
+                return self._json({'error': 'Document not found'}, 404)
+            return self._json(dict(document=doc, **self._document_activity(conn, tenant_id, did)))
+
+    def _document_activity(self, conn, tenant_id, did):
+        activity = q(conn, """SELECT action,detail,actor,created_at FROM document_activity
+                              WHERE tenant_id=? AND ((entity_type='document' AND entity_id=?)
+                              OR share_id IN (SELECT id FROM document_shares WHERE tenant_id=? AND document_id=?))
+                              ORDER BY id DESC LIMIT 100""", (tenant_id, did, tenant_id, did))
+        shares = q(conn, """SELECT id,token,recipient,permission,status,views,expires_at,last_viewed_at,created_at
+                            FROM document_shares WHERE tenant_id=? AND document_id=? ORDER BY id DESC""", (tenant_id, did))
+        for s in shares:
+            s['url'] = f"/share/{s['token']}"
+        return {'activity': activity, 'shares': shares}
+
+    def api_document_activity(self, tenant_id, did):
+        did = self._oid(did)
+        with db() as conn:
+            doc = q(conn, "SELECT id FROM documents WHERE id=? AND tenant_id=?", (did, tenant_id), one=True)
+            if not doc:
+                return self._json({'error': 'Document not found'}, 404)
+            return self._json(self._document_activity(conn, tenant_id, did))
+
+    def api_document_mutate(self, tenant_id, did, user_id, method):
+        did = self._oid(did)
+        with db() as conn:
+            row = q(conn, "SELECT * FROM documents WHERE id=? AND tenant_id=?", (did, tenant_id), one=True)
+            if not row:
+                return self._json({'error': 'Document not found'}, 404)
             if method == 'DELETE':
-                conn.execute("DELETE FROM documents WHERE id=? AND tenant_id=?", (did, tenant_id))
+                share_ids = [r['id'] for r in q(conn, "SELECT id FROM document_shares WHERE document_id=? AND tenant_id=?", (did, tenant_id))]
+                if share_ids:
+                    marks = ','.join('?' for _ in share_ids)
+                    conn.execute(f"DELETE FROM document_activity WHERE tenant_id=? AND share_id IN ({marks})", [tenant_id] + share_ids)
                 conn.execute("DELETE FROM document_shares WHERE document_id=? AND tenant_id=?", (did, tenant_id))
+                conn.execute("DELETE FROM document_activity WHERE tenant_id=? AND entity_type='document' AND entity_id=?", (tenant_id, did))
+                conn.execute("DELETE FROM documents WHERE id=? AND tenant_id=?", (did, tenant_id))
+                self._activity(conn, tenant_id, 'document', did, 'document_deleted', row.get('title'), user_id)
+                log_audit(conn, tenant_id, user_id, 'delete', 'document', did, {'title': row.get('title')})
                 return self._json({'ok': True})
             data = read_json(self)
-            conn.execute("UPDATE documents SET title=?,category=?,visibility=?,updated_at=? WHERE id=? AND tenant_id=?",
-                         (data.get('title'), data.get('category'), data.get('visibility') or 'internal', now_iso(), did, tenant_id))
+            file_data = None
+            if data.get('file_base64'):
+                raw = data['file_base64']
+                if isinstance(raw, str) and raw.startswith('data:'):
+                    raw = raw.split(',', 1)[-1]
+                try:
+                    file_data = base64.b64decode(raw)
+                except Exception:
+                    file_data = None
+            fields = {}
+            for key in ('title', 'category', 'visibility', 'entity_type', 'file_name', 'mime_type', 'content_text'):
+                if key in data:
+                    fields[key] = data[key]
+            if 'entity_id' in data:
+                fields['entity_id'] = self._oid(data['entity_id'])
+            if file_data is not None:
+                fields['file_data'] = file_data
+                fields['size'] = int(data.get('size') or len(file_data))
+            fields['updated_at'] = now_iso()
+            sets = ','.join(f'{key}=?' for key in fields)
+            vals = list(fields.values()) + [did, tenant_id]
+            conn.execute(f"UPDATE documents SET {sets} WHERE id=? AND tenant_id=?", vals)
+            self._activity(conn, tenant_id, 'document', did, 'document_updated',
+                           data.get('title') or row.get('title'), user_id)
+            log_audit(conn, tenant_id, user_id, 'update', 'document', did, {'title': fields.get('title') or row.get('title')})
         return self._json({'ok': True})
 
     def api_shares_list(self, tenant_id):

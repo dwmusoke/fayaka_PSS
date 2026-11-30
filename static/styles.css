@@ -433,6 +433,10 @@ pre { white-space: pre-wrap; word-break: break-word; background: #f7f9fc; border
 .doc-table-head.doc-num, .doc-table-cell.doc-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .doc-table tbody tr:nth-child(even) { background: var(--soft-2); }
 .doc-table tbody tr:last-child .doc-table-cell { border-bottom: 1px solid var(--line); }
+.doc-activity-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.doc-activity-row:last-child { border-bottom: 0; }
+.doc-share-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft-2); margin-bottom: 8px; flex-wrap: wrap; }
+.form-grid input[type="file"] { padding: 8px; }
 .doc-foot { background: var(--soft-2); border-top: 1px solid var(--line); padding: 14px 22px; border-radius: 0 0 14px 14px; font-size: 10px; color: var(--muted); text-align: center; }
 @media (max-width: 720px) { .doc-cols { grid-template-columns: 1fr; gap: 10px; } .doc-body { padding: 18px; } }
 .logo-panel { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }

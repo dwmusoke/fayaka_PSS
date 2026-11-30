@@ -65,43 +65,152 @@ function buildDetailHeader(b){ const logo = b.logo_data ? `<img src="${esc(b.log
 async function showDetailModal(title, row){ const b = await getBranding(); const primary=[],rest=[],system=[]; for(const [k,v] of Object.entries(row||{})){ if(SYSTEM_FIELDS.has(k)) system.push([k,v]); else if(PRIMARY_FIELDS.includes(k)) primary.push([k,v]); else rest.push([k,v]); } const order=[...primary,...rest,...system]; const body=order.map(([k,v])=>{ const cls=SYSTEM_FIELDS.has(k)?'detail-v muted':'detail-v'; return `<div class="detail-row"><div class="detail-k">${fieldLabel(k)}</div><div class="${cls}">${cellFor(k, isJsonValue(v)?prettyJson(v):v)}</div></div>`; }).join(''); const html=`<div class="detail-brand-card">${buildDetailHeader(b)}<div class="detail-body"><div class="detail-grid">${body}</div></div></div>`; showModal(title, html); const card=$('#modal .modal-card'); if(card) card.classList.add('detail-modal-card'); }
 async function render_documents(el){
   const meta = viewMeta.documents || ['Documents & Sharing','Branded travel documents, files, client links and live activity','Control Center'];
-  let search = '';
+  let search = '', category = '', visibility = '';
   const doRender = async () => {
+    const qs = new URLSearchParams();
+    if(search) qs.set('search', search);
     let d = {};
-    try{ d = await api('/api/documents' + (search ? '?search=' + encodeURIComponent(search) : '')); }catch(e){
-      el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), '')}<div class="panel"><div class="panel-body error">${esc(e.message||String(e))}</div></div>`;
+    try{ d = await api('/api/documents' + (qs.toString() ? '?' + qs : '')); }catch(err){
+      el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), '')}<div class="panel"><div class="panel-body error">${esc(err.message||String(err))}</div></div>`;
       return;
     }
-    const rows = Array.isArray(d.documents) ? d.documents : [];
+    const all = Array.isArray(d.documents) ? d.documents : [];
+    const cats = [...new Set(all.map(r=>r.category||'general'))].sort();
+    let rows = all;
+    if(category) rows = rows.filter(r=>(r.category||'general')===category);
+    if(visibility) rows = rows.filter(r=>(r.visibility||'internal')===visibility);
     const body = rows.length ? `<div class="table-wrap"><table><thead><tr>
-      <th>ID</th><th>Title</th><th>Category</th><th>File</th><th>Size</th><th>Visibility</th><th>Created</th><th></th>
+      <th>ID</th><th>Title</th><th>Category</th><th>File</th><th>Size</th><th>Visibility</th><th>Linked</th><th>Updated</th><th></th>
     </tr></thead><tbody>${rows.map(r=>`<tr>
       <td><a class="id-link" href="#" data-key="id" data-val="${esc(r.id)}">${esc(r.id)}</a></td>
       <td>${esc(r.title||'-')}</td>
-      <td>${esc(r.category||'-')}</td>
-      <td>${esc(r.file_name||'-')}</td>
+      <td>${esc(r.category||'general')}</td>
+      <td>${r.has_file?'<span class="badge good">file</span>':'<span class="badge info">text</span>'} ${esc(r.file_name||'-')}</td>
       <td>${r.size?fmt(r.size)+' B':'-'}</td>
       <td>${statusBadge(r.visibility||'internal')}</td>
-      <td>${esc((r.created_at||'').slice(0,16))}</td>
-      <td><div class="actions-cell"><button class="mini-btn secondary" data-action="view-doc" data-id="${esc(r.id)}" data-title="${esc(r.title||'Document')}">View</button><button class="mini-btn" data-action="download-doc" data-id="${esc(r.id)}">Download</button></div></td>
+      <td>${esc(r.entity_type||'-')}${r.entity_id?` #${esc(r.entity_id)}`:''}</td>
+      <td>${esc((r.updated_at||r.created_at||'').slice(0,16))}</td>
+      <td><div class="actions-cell">
+        <button class="mini-btn secondary" data-doc-act="view" data-id="${esc(r.id)}" data-title="${esc(r.title||'Document')}">View</button>
+        <button class="mini-btn" data-doc-act="download" data-id="${esc(r.id)}">Download</button>
+        <button class="mini-btn" data-doc-act="manage" data-id="${esc(r.id)}">Manage</button>
+        <button class="mini-btn" data-doc-act="share" data-id="${esc(r.id)}">Share</button>
+        <button class="mini-btn danger" data-doc-act="delete" data-id="${esc(r.id)}">Delete</button>
+      </div></td>
     </tr>`).join('')}</tbody></table></div>` : `<div class="empty">No documents found${search?` for "${esc(search)}"`:''}.</div>`;
-    el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), `<button class="mini-btn primary" data-action="new-record">+ Add document</button> <button class="mini-btn secondary" data-action="refresh-view">Refresh</button>`)}
-      <div class="panel"><div class="panel-head"><h3>Documents</h3><span class="badge info">${rows.length}</span>
-        <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
-          <input id="doc-search" class="form-input" placeholder="Search by name or ID..." value="${esc(search)}" style="width:240px">
+    el.innerHTML = `${pageHead(esc(meta[0]), esc(meta[1]||''), `<button class="mini-btn primary" data-doc-act="upload">+ Upload document</button> <button class="mini-btn secondary" data-doc-act="refresh">Refresh</button>`)}
+      <div class="panel"><div class="panel-head"><h3>Document library</h3><span class="badge info">${rows.length}</span>
+        <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input id="doc-search" class="form-input" placeholder="Search by name or ID..." value="${esc(search)}" style="width:220px">
+          <select id="doc-cat" class="form-input" style="width:140px"><option value="">All categories</option>${cats.map(c=>`<option value="${esc(c)}"${c===category?' selected':''}>${esc(c)}</option>`).join('')}</select>
+          <select id="doc-vis" class="form-input" style="width:130px"><option value="">All visibility</option>${['internal','public'].map(v=>`<option value="${v}"${v===visibility?' selected':''}>${v}</option>`).join('')}</select>
           <button class="mini-btn secondary" id="doc-search-btn">Search</button>
-          ${search?`<button class="mini-btn secondary" id="doc-search-clear">Clear</button>`:''}
+          ${(search||category||visibility)?`<button class="mini-btn secondary" id="doc-search-clear">Clear</button>`:''}
         </div>
       </div><div class="panel-body">${body}</div></div>`;
-    $('#doc-search-btn',el).onclick=()=>{ search=$('#doc-search',el).value.trim(); doRender(); };
-    $('#doc-search',el).onkeydown=e=>{ if(e.key==='Enter'){ search=$('#doc-search',el).value.trim(); doRender(); } };
-    const clr=$('#doc-search-clear',el); if(clr) clr.onclick=()=>{ search=''; doRender(); };
-    $$('[data-action="view-doc"]',el).forEach(b=>b.onclick=()=>openPdfViewer(`/api/documents/${b.getAttribute('data-id')}/download`, b.getAttribute('data-title')||'Document'));
-    $$('[data-action="download-doc"]',el).forEach(b=>b.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/documents/${b.getAttribute('data-id')}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); });
-    el.querySelectorAll('[data-action="new-record"]').forEach(newBtn=>newBtn.onclick=()=>{ const schema=(cfgFor('documents').fields||[]); if(!schema.length){ toast('No create form','error'); return; } showModal('New document', `<form id="f-create-documents" class="form-grid">${schemaFields(schema)}<div class="form-actions"><button type="submit" class="primary">Create</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div></form>`); const form=document.querySelector('#f-create-documents'); if(form) form.onsubmit=async ev=>{ ev.preventDefault(); try{ await api('/api/documents',{method:'POST',body:JSON.stringify(schemaPayload(form,schema))}); hideModal(); toast('Created'); doRender(); }catch(err){ toast(err.message,'error'); } }; });
-    el.querySelectorAll('[data-action="refresh-view"]').forEach(btn=>btn.onclick=()=>doRender());
+    $('#doc-search-btn',el).onclick=()=>{ search=$('#doc-search',el).value.trim(); category=$('#doc-cat',el).value; visibility=$('#doc-vis',el).value; doRender(); };
+    $('#doc-search',el).onkeydown=e=>{ if(e.key==='Enter') $('#doc-search-btn',el).click(); };
+    const clr=$('#doc-search-clear',el); if(clr) clr.onclick=()=>{ search=''; category=''; visibility=''; doRender(); };
+    $$('[data-doc-act]',el).forEach(act=>{
+      act.onclick = async ()=>{
+        const action=act.getAttribute('data-doc-act'), id=act.getAttribute('data-id');
+        if(action==='upload') return uploadDocument(doRender);
+        if(action==='refresh') return doRender();
+        if(action==='view') return openPdfViewer(`/api/documents/${id}/download`, act.getAttribute('data-title')||'Document');
+        if(action==='download'){ const a=document.createElement('a'); a.href=`/api/documents/${id}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); return; }
+        if(action==='manage') return manageDocument(id, doRender);
+        if(action==='share') return manageDocument(id, doRender, 'shares');
+        if(action==='delete'){
+          if(!confirm('Delete this document and all its share links?')) return;
+          try{ await api('/api/documents/'+id,{method:'DELETE'}); toast('Document deleted'); doRender(); }catch(err){ toast(err.message,'error'); }
+        }
+      };
+    });
   };
   await doRender();
+}
+async function uploadDocument(onDone){
+  showModal('Upload document', `<form id="f-doc-upload" class="form-grid">
+    <div><label>File *</label><input type="file" id="doc-upload-file" required></div>
+    <div id="doc-upload-info" class="small muted"></div>
+    <div class="form-cols"><div><label>Title *</label><input name="title" id="doc-upload-title" required></div><div><label>Category</label><input name="category" value="general"></div></div>
+    <div class="form-cols"><div><label>Linked entity</label><select name="entity_type">${['general','booking','invoice','payment','customer','traveler','order','pss_booking'].map(x=>`<option value="${x}">${x}</option>`).join('')}</select></div><div><label>Entity ID</label><input name="entity_id" type="number"></div></div>
+    <div><label>Visibility</label><select name="visibility"><option value="internal">internal</option><option value="public">public</option></select></div>
+    <div class="form-actions"><button type="submit" class="primary">Upload</button>${btn('Cancel','ghost','','data-action="modal-close"')}</div>
+    <div id="f-doc-upload-msg" class="small"></div>
+  </form>`);
+  const form=document.getElementById('f-doc-upload'); if(!form) return;
+  const fileInput=document.getElementById('doc-upload-file');
+  fileInput.onchange=()=>{
+    const f=fileInput.files[0]; if(!f) return;
+    const title=document.getElementById('doc-upload-title'); if(title && !title.value) title.value=f.name.replace(/\.[^.]+$/,'');
+    const info=document.getElementById('doc-upload-info'); if(info) info.textContent=`Selected: ${f.name} · ${fmt(f.size)} B · ${f.type||'application/octet-stream'}`;
+  };
+  form.onsubmit=async ev=>{
+    ev.preventDefault();
+    const msg=document.getElementById('f-doc-upload-msg');
+    const f=fileInput.files[0];
+    if(!f){ if(msg){ msg.textContent='Choose a file'; msg.className='small error'; } return; }
+    try{
+      const data=readFormData(form);
+      data.file_name=f.name; data.mime_type=f.type||'application/octet-stream'; data.size=f.size;
+      data.file_base64=await fileToBase64(f);
+      await api('/api/documents',{method:'POST',body:JSON.stringify(data)});
+      hideModal(); toast('Document uploaded'); if(onDone) onDone();
+    }catch(err){ if(msg){ msg.textContent=err.message; msg.className='small error'; } else toast(err.message,'error'); }
+  };
+}
+async function manageDocument(id, onDone, focus){
+  let d;
+  try{ d=await api('/api/documents/'+id); }catch(err){ toast(err.message,'error'); return; }
+  const doc=d.document||{}, shares=d.shares||[], activity=d.activity||[];
+  const timeline=activity.length?activity.map(a=>`<div class="doc-activity-row"><span class="badge info">${esc(a.action||'event')}</span><div><div class="small">${esc(a.detail||'')}</div><div class="tiny muted">${esc(a.actor||'system')} · ${esc((a.created_at||'').slice(0,16))}</div></div></div>`).join(''):'<div class="empty">No activity yet</div>';
+  const shareRows=shares.length?shares.map(s=>`<div class="doc-share-row"><div><a class="id-link" href="${esc(s.url)}" target="_blank">${esc(s.recipient||'Client link')}</a><div class="tiny muted">${esc(s.permission)} · ${esc(s.status)} · ${s.views||0} views${s.expires_at?' · expires '+esc(String(s.expires_at).slice(0,16)):''}</div></div><div class="cta-row"><button class="mini-btn secondary" data-share-copy="${esc(s.url)}">Copy</button><button class="mini-btn danger" data-share-revoke="${esc(s.id)}">Revoke</button></div></div>`).join(''):'<div class="empty">No share links yet</div>';
+  showModal(`Manage document #${id}`, `<div class="panel"><div class="panel-body">
+    <form id="f-doc-manage" class="form-grid">
+      <div class="form-cols"><div><label>Title</label><input name="title" value="${esc(doc.title||'')}"></div><div><label>Category</label><input name="category" value="${esc(doc.category||'general')}"></div></div>
+      <div class="form-cols"><div><label>Visibility</label><select name="visibility"><option value="internal"${doc.visibility==='internal'?' selected':''}>internal</option><option value="public"${doc.visibility==='public'?' selected':''}>public</option></select></div><div><label>File name</label><input name="file_name" value="${esc(doc.file_name||'')}"></div></div>
+      <div class="form-cols"><div><label>Entity type</label><input name="entity_type" value="${esc(doc.entity_type||'general')}"></div><div><label>Entity ID</label><input name="entity_id" type="number" value="${esc(doc.entity_id||'')}"></div></div>
+      <div><label>Notes / text</label><textarea name="content_text" rows="3">${esc(doc.content_text||'')}</textarea></div>
+      <div><label>Replace file</label><input type="file" id="doc-replace-file"></div>
+      <div class="cta-row"><button type="submit" class="primary">Save changes</button><button type="button" class="mini-btn secondary" id="doc-manage-download">Download</button><button type="button" class="mini-btn danger" id="doc-manage-delete">Delete</button></div>
+      <div id="f-doc-manage-msg" class="small"></div>
+    </form>
+    <h4 class="doc-section-title">Share links</h4>
+    <form id="f-doc-share" class="form-grid form-cols"><div><label>Recipient</label><input name="recipient" type="email" placeholder="client@example.com"></div><div><label>Permission</label><select name="permission"><option value="view">view</option><option value="download">download</option></select></div><div><label>Expires at</label><input name="expires_at" type="datetime-local"></div><div style="display:flex;align-items:flex-end"><button type="submit" class="mini-btn primary">Create share link</button></div></form>
+    <div id="doc-shares">${shareRows}</div>
+    <h4 class="doc-section-title">Activity & tracking</h4>
+    <div id="doc-activity">${timeline}</div>
+  </div></div>`);
+  const msg=document.getElementById('f-doc-manage-msg');
+  const mform=document.getElementById('f-doc-manage');
+  if(mform) mform.onsubmit=async ev=>{
+    ev.preventDefault();
+    try{
+      const data=readFormData(mform);
+      const f=document.getElementById('doc-replace-file')?.files[0];
+      if(f){ data.file_name=data.file_name||f.name; data.mime_type=f.type||'application/octet-stream'; data.size=f.size; data.file_base64=await fileToBase64(f); }
+      await api('/api/documents/'+id,{method:'PUT',body:JSON.stringify(data)});
+      hideModal(); toast('Document updated'); if(onDone) onDone();
+    }catch(err){ if(msg){ msg.textContent=err.message; msg.className='small error'; } else toast(err.message,'error'); }
+  };
+  const dl=document.getElementById('doc-manage-download');
+  if(dl) dl.onclick=()=>{ const a=document.createElement('a'); a.href=`/api/documents/${id}/download?download=1`; a.download=''; document.body.appendChild(a); a.click(); a.remove(); };
+  const del=document.getElementById('doc-manage-delete');
+  if(del) del.onclick=async()=>{ if(!confirm('Delete this document and all its share links?')) return; try{ await api('/api/documents/'+id,{method:'DELETE'}); hideModal(); toast('Document deleted'); if(onDone) onDone(); }catch(err){ toast(err.message,'error'); } };
+  const sform=document.getElementById('f-doc-share');
+  if(sform) sform.onsubmit=async ev=>{
+    ev.preventDefault();
+    try{
+      const data=readFormData(sform);
+      data.document_id=Number(id); data.entity_type=doc.entity_type||'general'; data.entity_id=doc.entity_id||Number(id);
+      await api('/api/shares',{method:'POST',body:JSON.stringify(data)});
+      toast('Share link created'); manageDocument(id,onDone,'shares');
+    }catch(err){ toast(err.message,'error'); }
+  };
+  $$('[data-share-copy]').forEach(b=>b.onclick=()=>copyShare(b.getAttribute('data-share-copy')));
+  $$('[data-share-revoke]').forEach(b=>b.onclick=async()=>{ if(!confirm('Revoke this share link?')) return; try{ await api('/api/shares/'+b.getAttribute('data-share-revoke'),{method:'DELETE'}); toast('Share revoked'); manageDocument(id,onDone,'shares'); }catch(err){ toast(err.message,'error'); } });
+  if(focus==='shares'){ const s=document.getElementById('doc-shares'); if(s) s.scrollIntoView({behavior:'smooth',block:'center'}); }
 }
 function badgeForTicket(st){
   if(st==='ticketed') return '<span class="badge good">ticketed</span>';
